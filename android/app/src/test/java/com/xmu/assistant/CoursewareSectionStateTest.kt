@@ -2,7 +2,9 @@ package com.xmu.assistant
 
 import android.app.Activity
 import android.os.Looper
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -158,6 +160,7 @@ class CoursewareSectionStateTest {
     @Test
     fun `batch download short circuits on session expiry and persists completed outcomes`() {
         val directory = java.nio.file.Files.createTempDirectory("section-batch").toFile()
+        val successfulDownloadStarted = CountDownLatch(1)
         try {
             val item1 = CoursewareUiItem(
                 id = "cw-1",
@@ -220,8 +223,12 @@ class CoursewareSectionStateTest {
                         fileDownloadTransport = FileDownloadTransport { request, target ->
                             if (request.url.endsWith("one.pdf")) {
                                 target.writeText("ok")
+                                successfulDownloadStarted.countDown()
                                 FileDownloadResult(200, "application/pdf")
                             } else {
+                                // 本用例要求保留已开始的成功项；若 401 抢先返回，批次可以合法跳过
+                                // 尚未开始的 one.pdf。明确建立顺序，不依赖线程池的调度先后。
+                                assertTrue("成功项未开始下载", successfulDownloadStarted.await(5, TimeUnit.SECONDS))
                                 FileDownloadResult(401, "application/pdf")
                             }
                         },
