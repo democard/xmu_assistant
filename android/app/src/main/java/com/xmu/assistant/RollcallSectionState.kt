@@ -42,7 +42,15 @@ internal class RollcallSectionState(
     updatedAtMillisInitial: Long = 0L,
     /** 历史客户端工厂（测试注入假传输；生产默认 OkHttp 传输，签名与 CoursewareClient 同风格）。 */
     private val createHistoryClient: (String) -> RollcallHistoryClient = { cookie ->
-        RollcallHistoryClient(cookie, OkHttpQueryTransport(), { size -> Executors.newFixedThreadPool(size) })
+        RollcallHistoryClient(
+            cookie,
+            OkHttpQueryTransport(),
+            { size ->
+                Executors.newFixedThreadPool(size) { runnable ->
+                    Thread(runnable, "xmu-history").apply { isDaemon = true }
+                }
+            },
+        )
     },
     private val createEngine: (String) -> RollcallEngine = { cookie ->
         RollcallEngine(cookie)
@@ -79,6 +87,50 @@ internal class RollcallSectionState(
     /** 是否已成功加载过一次（首次进入自动拉取的判定依据）。 */
     var historyLoaded by mutableStateOf(false)
         private set
+
+    private var cachedProfileCookie: String = ""
+    private var cachedStudentId: String = ""
+
+    /**
+     * 复用启动探活已经取回的 `/api/radar/rollcalls` 结果，避免紧接着再打一次重复 GET。
+     * 空列表直接刷新时间戳；非空列表立即上屏并仅按需补拉本人明细。
+     */
+    fun applyStartupProbeEvents(
+        probedEvents: List<RollcallEvent>,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) {
+        val sanitized = probedEvents.map { it.copy(numberCode = "") }
+        refreshError = ""
+        events = sanitized
+        updatedAtMillis = nowMillis
+        if (sanitized.isEmpty() || !loggedIn() || cookieHeader().isBlank()) return
+        if (!requestGate.tryStart("rollcall")) return
+        loading = true
+        val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
+        val accountId = username()
+        scope.runModuleRequest(
+            requestGate = requestGate,
+            gateKey = "rollcall",
+            acceptsResult = { sessionEpoch.accepts(session, cookieHeader(), loggedIn()) },
+            ioWork = { createEngine(session.cookieHeader).hydrateDetails(sanitized, accountId) },
+            onResult = { result ->
+                result.onSuccess { list ->
+                    refreshError = ""
+                    events = list.map { it.copy(numberCode = "") }
+                    updatedAtMillis = System.currentTimeMillis()
+                }
+                result.onFailure { error ->
+                    if (sessionExpiryAction(error, alreadyRetried = false) == SessionExpiryAction.RECOVER_ONCE) {
+                        refreshError = "登录已过期，正在安全续登"
+                        setPendingSessionRetry(ModuleReadRetry(ModuleReadRequest.ROLLCALL))
+                    } else {
+                        refreshError = refreshFailureMessage(error)
+                    }
+                }
+            },
+            releaseLoading = { loading = false },
+        )
+    }
 
     /** 强制刷新签到列表。 */
     fun refresh(alreadyRetriedAfterRecovery: Boolean = false, showFeedback: Boolean = true): Boolean {
@@ -126,13 +178,17 @@ internal class RollcallSectionState(
      * 独立互斥门 "rollcall_history"，与进行中签到的 "rollcall" 互不阻塞，
      * 顶部「刷新」按钮可让两块并行。
      */
-    fun refreshHistory(alreadyRetriedAfterRecovery: Boolean = false): Boolean {
+    fun refreshHistory(
+        alreadyRetriedAfterRecovery: Boolean = false,
+        forceVerifyAll: Boolean = false,
+    ): Boolean {
         if (!requireLogin()) return false
         if (!requestGate.tryStart("rollcall_history")) return false
         historyError = ""
         historyLoading = true
         val session = sessionEpoch.snapshot(sessionOwner, cookieHeader())
         val accountId = username()
+        val sessionStudentId = if (cachedProfileCookie == session.cookieHeader) cachedStudentId else ""
         scope.launchGatedRequest(requestGate, "rollcall_history") {
             try {
                 // SWR 缓存先行：IO 线程读盘 → 有缓存先上屏（含上次更新），
@@ -150,9 +206,38 @@ internal class RollcallSectionState(
                 }
                 val result = runCatching {
                     val client = createHistoryClient(session.cookieHeader)
-                    // 阶段一：最近十条选中即上屏，每条状态位「核实中…」——绝不显示聚合值
-                    val preview = client.selectRecentRollcalls(accountId, coursesProvider())
-                        .map { it.copy(numberCode = "") }
+                    // 阶段二策略前置：非手动全量刷新时，24h 前已达终态的旧记录直接复用缓存，
+                    // 避免 preview 先被清成空白（「核实中…」）随后又立刻填回同一终态导致界面闪烁。
+                    val reusableById = if (!forceVerifyAll && cached != null) {
+                        cached.items.associateBy { it.rollcallId }
+                    } else {
+                        emptyMap()
+                    }
+                    val reusableOlderThan = if (!forceVerifyAll && reusableById.isNotEmpty()) {
+                        System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+                    } else {
+                        null
+                    }
+                    // 阶段一：最近十条选中即上屏，未复用项状态位「核实中…」——绝不显示聚合值
+                    val preview = client.selectRecentRollcalls(
+                        accountId,
+                        coursesProvider(),
+                        cachedStudentId = sessionStudentId,
+                    ).map { item ->
+                        val sanitized = item.copy(numberCode = "")
+                        val cachedItem = reusableById[sanitized.rollcallId]
+                        val canReuse = reusableOlderThan != null &&
+                            cachedItem != null &&
+                            isTerminalRollcallStatus(cachedItem.ownStatus) &&
+                            sanitized.sortKeyMillis != null &&
+                            sanitized.sortKeyMillis < reusableOlderThan
+                        if (canReuse && cachedItem != null) {
+                            sanitized.copy(ownStatus = cachedItem.ownStatus, progress = cachedItem.progress)
+                        } else {
+                            sanitized
+                        }
+                    }
+                    val resolvedStudentId = client.lastResolvedStudentId
                     if (preview.isNotEmpty()) {
                         withContext(Dispatchers.Main) {
                             if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
@@ -160,9 +245,13 @@ internal class RollcallSectionState(
                             }
                         }
                     }
-                    // 阶段二：并发核实本人状态，原位覆盖为准确结论
-                    val resolved = client.resolveOwnStatuses(preview, accountId)
-                        .map { it.copy(numberCode = "") }
+                    // 阶段二：并发核实本人状态
+                    val resolved = client.resolveOwnStatuses(
+                        preview,
+                        accountId,
+                        reusableCacheById = reusableById,
+                        reusableOlderThanMillis = reusableOlderThan,
+                    ).map { it.copy(numberCode = "") }
                     // 落盘放 IO 线程；失败静默（缓存只是加速路径，不阻塞展示）
                     runCatching {
                         // 写前校验会话世代：登出已删缓存文件，晚到的在途写不得复活
@@ -175,13 +264,18 @@ internal class RollcallSectionState(
                             )
                         }
                     }
-                    resolved
+                    resolved to resolvedStudentId
                 }
                 withContext(Dispatchers.Main) {
                     try {
                         if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
-                            val items = result.getOrNull()
-                            if (items != null) {
+                            val pair = result.getOrNull()
+                            if (pair != null) {
+                                val (items, resolvedStudentId) = pair
+                                if (resolvedStudentId.isNotBlank()) {
+                                    cachedProfileCookie = session.cookieHeader
+                                    cachedStudentId = resolvedStudentId
+                                }
                                 historyError = ""
                                 historyItems = items
                                 historyUpdatedAtMillis = System.currentTimeMillis()
@@ -197,6 +291,8 @@ internal class RollcallSectionState(
                                 val error = result.exceptionOrNull()
                                     ?: IllegalStateException("读取失败且未携带原因")
                                 if (sessionExpiryAction(error, alreadyRetriedAfterRecovery) == SessionExpiryAction.RECOVER_ONCE) {
+                                    cachedProfileCookie = ""
+                                    cachedStudentId = ""
                                     historyError = "登录已过期，正在安全续登"
                                     setPendingSessionRetry(ModuleReadRetry(ModuleReadRequest.ROLLCALL_HISTORY))
                                 } else {
@@ -223,6 +319,8 @@ internal class RollcallSectionState(
 
     /** 登出/换号清理：清内存状态（持久化由调用方一并清理，与拆分前一致）。 */
     fun clearAll() {
+        cachedProfileCookie = ""
+        cachedStudentId = ""
         events = emptyList()
         loading = false
         refreshError = ""

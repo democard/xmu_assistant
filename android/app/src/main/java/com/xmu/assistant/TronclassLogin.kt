@@ -83,8 +83,10 @@ internal class TronclassLogin(
             body = JSONObject().put("access_token", token).put("org_id", 1).toString(),
         ).requireNotServerError("TronClass 登录")
         if (finalLogin.code !in 200..299) error("TronClass 登录失败：${finalLogin.code}")
+        val cookieHeader = jar.header(loginUrl)
+        MainSessionFreshness.markVerified(cookieHeader)
         return LoginResult(
-            cookieHeader = jar.header(loginUrl),
+            cookieHeader = cookieHeader,
             ssoCookiesByOrigin = jar.allCookiesByOrigin(),
         )
     }
@@ -175,6 +177,9 @@ class SimpleCookieJar {
             valueTransform = { cookie ->
                 buildString {
                     append("${cookie.name}=${cookie.value}; Path=${cookie.path}")
+                    // 父域 Cookie（带 Domain 属性，OkHttp 以 hostOnly=false 表示）必须原样带 Domain：
+                    // 丢掉后会被 WebView 写成只属于父域主机的 host-only Cookie，任何子域都收不到，SSO 静默失效。
+                    if (!cookie.hostOnly) append("; Domain=${cookie.domain}")
                     if (cookie.secure) append("; Secure")
                     if (cookie.httpOnly) append("; HttpOnly")
                 }

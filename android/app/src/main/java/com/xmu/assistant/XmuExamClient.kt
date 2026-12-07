@@ -70,13 +70,16 @@ internal class XmuExamClient(
     private val base64Encoder: (ByteArray) -> String = {
         android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)
     },
+    initialAppOpened: Boolean = false,
 ) {
     // 考试应用（studentWdksapApp）是独立的 jwapp 应用：登录后需先打开应用入口，
     // 由服务端下发应用级会话 cookie（成绩/课表应用在各自刷新链路里已初始化过）。
     private val jar = XmuScoreCookieJar().apply { seed(cookieHeader) }
     // 跨线程可见性：并行首拉/窗口探测多线程共读写（续登后复位），@Volatile 保证可见
     @Volatile
-    private var appOpened = false
+    private var appOpened = initialAppOpened
+    @Volatile
+    private var startedWithAssumedOpen = initialAppOpened
 
     /** 会话续登后的最新 cookie（供上层持久化）。 */
     fun currentCookie(): String = jar.header()
@@ -108,14 +111,21 @@ internal class XmuExamClient(
         // 两个接口并行请求；任一判定会话过期 → 统一续登一次（进程级单飞门保护）
         // → 两个接口都用新 cookie 重试。避免并行线程各自抢门续登
         // （一个成功一个被拒导致整体失败、新 cookie 无法写回的死循环）。
-        val first = requestTermData(termCode)
-        JwDebugLog.d("fetch: term=$termCode first=[${first.joinToString { it.exceptionOrNull()?.javaClass?.simpleName ?: "ok" }}]")
-        if (first.any { it.exceptionOrNull() is ExamSessionExpiredException }) {
+        var current = requestTermData(termCode)
+        JwDebugLog.d("fetch: term=$termCode first=[${current.joinToString { it.exceptionOrNull()?.javaClass?.simpleName ?: "ok" }}]")
+        if (current.any { it.exceptionOrNull() is ExamSessionExpiredException } && startedWithAssumedOpen) {
+            // 上次假设应用已打开但实际被其他 jwapp 顶掉：先补一次 appOpen 重试，不直接打 CAS 登录
+            startedWithAssumedOpen = false
+            appOpened = false
+            current = requestTermData(termCode)
+        }
+        if (current.any { it.exceptionOrNull() is ExamSessionExpiredException }) {
+            startedWithAssumedOpen = false
             forceAcademicLoginOnce()
             appOpened = false
             return buildTermSummary(termCode, requestTermData(termCode))
         }
-        return buildTermSummary(termCode, first)
+        return buildTermSummary(termCode, current)
     }
 
     /** 并行拉取已排 + 未安排（单学期从 2 个串行 RTT 减到 1 个）。 */

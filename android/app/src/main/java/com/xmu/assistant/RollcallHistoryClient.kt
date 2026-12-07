@@ -30,6 +30,10 @@ internal class RollcallHistoryClient internal constructor(
 ) {
     private val baseUrl = "https://lnt.xmu.edu.cn"
 
+    @Volatile
+    var lastResolvedStudentId: String = ""
+        private set
+
     /**
      * 一站式拉取（阶段一+阶段二）：等价于 [selectRecentRollcalls] 后接
      * [resolveOwnStatuses]。保留给不需要中间态的调用方与单测使用。
@@ -52,15 +56,38 @@ internal class RollcallHistoryClient internal constructor(
         username: String,
         preloadedCourses: List<CourseSummary>?,
         historyLimit: Int = ROLLCALL_HISTORY_LIMIT,
+        cachedStudentId: String? = null,
     ): List<RollcallHistoryItem> {
-        val profile = getJson("$baseUrl/api/profile")
-        val studentId = if (profile is JSONObject) {
-            firstString(profile, "id", "user_id", "userId", "student_id", "studentId")
-        } else ""
-        if (studentId.isBlank()) error("平台未返回用户 ID，无法定位本人签到")
-
-        val courses = preloadedCourses?.takeIf { it.isNotEmpty() }
-            ?: CoursewareClient(cookieHeader, queryTransport, executorFactory).fetchCourses()
+        val validCachedStudentId = cachedStudentId?.takeIf { it.isNotBlank() }
+        val validPreloaded = preloadedCourses?.takeIf { it.isNotEmpty() }
+        val studentId: String
+        val courses: List<CourseSummary>
+        if (validCachedStudentId != null && validPreloaded != null) {
+            studentId = validCachedStudentId
+            courses = validPreloaded
+        } else if (validCachedStudentId != null) {
+            studentId = validCachedStudentId
+            courses = CoursewareClient(cookieHeader, queryTransport, executorFactory).fetchCourses()
+        } else if (validPreloaded != null) {
+            studentId = fetchStudentId()
+            courses = validPreloaded
+        } else {
+            val pair = boundedParallelMap(
+                items = listOf("profile", "courses"),
+                maxParallel = 2,
+                executorFactory = executorFactory,
+            ) { kind ->
+                when (kind) {
+                    "profile" -> fetchStudentId()
+                    else -> CoursewareClient(cookieHeader, queryTransport, executorFactory).fetchCourses()
+                }
+            }
+            @Suppress("UNCHECKED_CAST")
+            studentId = pair[0] as String
+            @Suppress("UNCHECKED_CAST")
+            courses = pair[1] as List<CourseSummary>
+        }
+        lastResolvedStudentId = studentId
         if (courses.isEmpty()) return emptyList()
 
         // 学期倒序分批：semesterCode 为空的排最后（视为最旧）
@@ -99,29 +126,70 @@ internal class RollcallHistoryClient internal constructor(
     }
 
     /** 阶段二（核实）：并发 ≤4 拉本人明细原位回填准确状态；会话过期整体上抛。 */
-    fun resolveOwnStatuses(items: List<RollcallHistoryItem>, username: String): List<RollcallHistoryItem> {
+    fun resolveOwnStatuses(
+        items: List<RollcallHistoryItem>,
+        username: String,
+        reusableCacheById: Map<String, RollcallHistoryItem> = emptyMap(),
+        reusableOlderThanMillis: Long? = null,
+    ): List<RollcallHistoryItem> {
         if (items.isEmpty()) return items
-        val verdicts = boundedParallelMap(items, MAX_PARALLEL_DETAILS) { item ->
-            resolveDetail(item, username)
+        val reused = mutableMapOf<Int, DetailVerdict>()
+        val toVerify = mutableListOf<Pair<Int, RollcallHistoryItem>>()
+        items.forEachIndexed { index, item ->
+            val cached = reusableCacheById[item.rollcallId]
+            val canReuse = reusableOlderThanMillis != null &&
+                cached != null &&
+                isTerminalRollcallStatus(cached.ownStatus) &&
+                item.sortKeyMillis != null &&
+                item.sortKeyMillis < reusableOlderThanMillis
+            if (canReuse && cached != null) {
+                reused[index] = DetailVerdict(
+                    ownStatus = cached.ownStatus,
+                    progress = cached.progress,
+                    numberCode = "",
+                )
+            } else {
+                toVerify += index to item
+            }
+        }
+        val fetched = if (toVerify.isEmpty()) {
+            emptyMap()
+        } else {
+            val verdicts = boundedParallelMap(toVerify, MAX_PARALLEL_DETAILS, executorFactory = executorFactory) { (_, item) ->
+                resolveDetail(item, username)
+            }
+            toVerify.mapIndexed { i, (originalIndex, _) -> originalIndex to verdicts[i] }.toMap()
         }
         return items.mapIndexed { index, item ->
+            val verdict = reused[index] ?: fetched[index]!!
             item.copy(
-                ownStatus = verdicts[index].ownStatus,
-                progress = verdicts[index].progress,
-                numberCode = verdicts[index].numberCode,
+                ownStatus = verdict.ownStatus,
+                progress = verdict.progress,
+                numberCode = verdict.numberCode,
             )
         }
     }
 
-    /** 单课程的签到记录（两个候选端点依次探测，与桌面 ROLLCALL_ENDPOINT_TEMPLATES 对齐）。 */
+    private fun fetchStudentId(): String {
+        val profile = getJson("$baseUrl/api/profile")
+        val studentId = if (profile is JSONObject) {
+            firstString(profile, "id", "user_id", "userId", "student_id", "studentId")
+        } else ""
+        if (studentId.isBlank()) error("平台未返回用户 ID，无法定位本人签到")
+        return studentId
+    }
+
+    /** 单课程的签到记录（两个候选端点依次探测，接入 EndpointMemory 避免重复失败往返）。 */
     private fun fetchCourseRollcallRecords(course: CourseSummary, studentId: String): List<RollcallRecord> {
-        val endpoints = listOf(
-            "$baseUrl/api/course/${course.id}/student/$studentId/rollcalls?page=1&page_size=100",
-            "$baseUrl/api/course/${course.id}/student/$studentId/rollcalls",
+        val endpointsByKey = mapOf(
+            "paged" to "$baseUrl/api/course/${course.id}/student/$studentId/rollcalls?page=1&page_size=100",
+            "plain" to "$baseUrl/api/course/${course.id}/student/$studentId/rollcalls",
         )
-        for (endpoint in endpoints) {
+        for (key in EndpointMemory.ordered(ENDPOINT_PURPOSE_COURSE_ROLLCALLS, listOf("paged", "plain"))) {
+            val endpoint = endpointsByKey.getValue(key)
             try {
                 val payload = getJson(endpoint, forbiddenMeansSessionExpired = false)
+                EndpointMemory.remember(ENDPOINT_PURPOSE_COURSE_ROLLCALLS, key)
                 return parseRollcallList(payload, course)
             } catch (error: MainSessionExpiredException) {
                 throw error
@@ -265,6 +333,7 @@ internal class RollcallHistoryClient internal constructor(
     private companion object {
         const val MAX_PARALLEL_COURSES = 4
         const val MAX_PARALLEL_DETAILS = 4
+        const val ENDPOINT_PURPOSE_COURSE_ROLLCALLS = "course-rollcalls"
 
         /** 签到类型词表与桌面 normalize_rollcall_type 同源（flags 先行，type 字段兜底）。 */
         fun rollcallTypeLabel(item: JSONObject): String {

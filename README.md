@@ -13,9 +13,9 @@
 
 课程、课件、课表、成绩、考试、课堂监听提醒与畅课直达，集中在一个轻量客户端中。
 
-**当前版本：Android v1.9.0（versionCode 48） · Windows 桌面端已废弃（历史归档 v1.8.6）**
+**Android v1.9.7（versionCode 55） · Windows 历史归档 v1.8.6**
 
-[下载 Android 安装包（v1.9.0）](https://github.com/democard/xmu_assistant/releases/download/v1.9.0/xmu-assistant-release.apk) · [发布说明](https://github.com/democard/xmu_assistant/releases/tag/v1.9.0)
+[下载 Android 安装包（v1.9.7）](https://github.com/democard/xmu_assistant/releases/download/v1.9.7/xmu-assistant-release.apk) · [发布说明](https://github.com/democard/xmu_assistant/releases/tag/v1.9.7)
 
 </div>
 
@@ -34,11 +34,11 @@
 
 | 平台 | 状态 / 版本 | 文件与运行要求 |
 | --- | --- | --- |
-| Android | 1.9.0（versionCode 48） | [xmu-assistant-release.apk](https://github.com/democard/xmu_assistant/releases/download/v1.9.0/xmu-assistant-release.apk)，Android 8.0 及以上，覆盖安装保留本地账号与缓存 |
+| Android | 1.9.7（versionCode 55） | [xmu-assistant-release.apk](https://github.com/democard/xmu_assistant/releases/download/v1.9.7/xmu-assistant-release.apk)，Android 8.0 及以上，覆盖安装保留本地账号与缓存 |
 | Windows（已废弃） | 历史归档 1.8.6 | 不再维护或推荐，历史发布文件见 [v1.8.6 Releases](https://github.com/democard/xmu_assistant/releases/tag/v1.8.6) |
 | 对应源码 | 仓库 `main` 分支 | 通过 GitHub 源码构建最新版本 |
 
-本版发布文件校验值见 [v1.9.0 SHA256SUMS.txt](https://github.com/democard/xmu_assistant/releases/download/v1.9.0/SHA256SUMS.txt)。在下载目录打开 PowerShell，可用以下命令计算 SHA-256，与对应版本校验文件中的同名条目核对：
+本版发布文件校验值见 [v1.9.7 SHA256SUMS.txt](https://github.com/democard/xmu_assistant/releases/download/v1.9.7/SHA256SUMS.txt)。在下载目录打开 PowerShell，可用以下命令计算 SHA-256，与对应版本校验文件中的同名条目核对：
 
 ```powershell
 Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
@@ -72,6 +72,8 @@ Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
 
 因学校已对相关策略与接口采取限制，本版彻底移除自动提交签到、一键签到、数字签到码抓取与雷达定位模块，仅保留课堂状态监听提醒、进行中签到类型标注（数字 / 雷达 / 二维码）与近期出勤记录查看。收到监听提醒或首页检测到进行中签到时，可通过首页进行中签到卡片、签到页或「更多 → 畅课网页」直接打开应用内**畅课签到**页面完成签到（打开前会预检并同步本地已登录会话 Cookie，无需重复输密码）。
 
+畅课网页统一落在畅课首页，点进课程即可签到（不再直达课程详情页）。二维码签到调起摄像头、位置签到读取定位时才申请系统权限；交作业等可选取本地文件或拍照上传，附件下载交给系统下载管理，校外链接用系统浏览器打开。
+
 课件可按课程浏览并批量下载；Android 支持课程搜索和学年学期筛选，无法直接下载时保留平台入口。下载是否成功仍取决于当前账号权限、链接有效性和服务器响应。
 
 续传前会核对资源归属和强 ETag；缺少可靠验证器时从头下载，避免拼接不同资源或版本。旧版没有归属信息的断点保留在原位置，新下载另起文件名。
@@ -86,7 +88,16 @@ Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
 
 ## 本版更新
 
-### 1.9.0 · 过渡版：下线自动签到、重做今日概览首页与畅课网页直达
+### 1.9.7 · 扫码相机、畅课网页与缓存修复
+
+- 修复畅课移动扫码页未启用相机增强、部分设备默认使用长焦而近处失焦的问题；完善实际倍率读回与相机退出清理。
+- 畅课网页支持按需相机与定位授权、文件及拍照上传、附件下载；移动首页切出再返回时复用页面，减少重复登录与重载。
+- 修复考试刷新为空后旧数据重新出现，以及启动缓存覆盖新结果的问题；整理课件下载、保存与会话处理。
+- Android 901 项测试、相机脚本 40 项回归通过；Release APK 已验证覆盖升级与启动。
+
+[1.9.7 发布说明](documentation/releases/v1.9.7.md) · [验证记录](documentation/verification-1.9.7.md)
+
+### 1.9.0 · 过渡版：下线自动签到、重做今日概览首页与畅课网页直达（历史版本）
 
 - **功能收口与包体瘦身**：因学校方面对相关接口采取限制，正式移除自动签到、一键签到、数字签到码抓取与课程雷达坐标管理源码及界面；启用严格资源压缩（`shrinkMode="strict"`），剥离未引用的大图与旧资源，Release APK 体积精简回 `~3.86 MB` 档位。
 - **重做「今日概览」单屏首页**：采用更紧凑的单屏信息层级展示今日课程、下节教室、近期考试倒计时、课堂监听启停开关与快捷功能矩阵。
@@ -190,6 +201,10 @@ cd xmu_assistant\android
 ```
 
 详细测试与安装命令见 [Android 构建说明](android/README.md#构建与测试)。历史已废弃的 Windows 桌面端（`xmu-rollcall-cli`）仅作归档，运行与打包方式见 [Windows 开发说明](xmu-rollcall-cli/README.md)。
+
+### 1.9.7 验证记录
+
+Android 单元与 Robolectric 测试 901 项、相机脚本回归 40 项通过；Lint 0 错误。Release APK 签名验证、Android 35 模拟器覆盖升级与冷启动通过，详见 [1.9.7 验证记录](documentation/verification-1.9.7.md)。
 
 ### 1.8.6 验证记录（历史）
 

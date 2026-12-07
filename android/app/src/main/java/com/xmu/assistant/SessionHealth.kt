@@ -2,10 +2,54 @@ package com.xmu.assistant
 
 import java.io.IOException
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
-import org.json.JSONObject
 
 enum class SessionHealth { VALID, EXPIRED, UNKNOWN }
+
+internal data class SessionHealthProbeResult(
+    val health: SessionHealth,
+    val rollcallEvents: List<RollcallEvent>? = null,
+)
+
+internal object MainSessionFreshness {
+    private val lock = Any()
+    private var cookieFingerprint: String = ""
+    private var verifiedAtNanos: Long = 0L
+
+    fun markVerified(cookieHeader: String, nowNanos: Long = System.nanoTime()) {
+        if (cookieHeader.isBlank()) return
+        val digest = fingerprint(cookieHeader)
+        synchronized(lock) {
+            cookieFingerprint = digest
+            verifiedAtNanos = nowNanos
+        }
+    }
+
+    fun isRecentlyVerified(
+        cookieHeader: String,
+        windowMillis: Long = 60_000L,
+        nowNanos: Long = System.nanoTime(),
+    ): Boolean {
+        if (cookieHeader.isBlank()) return false
+        val digest = fingerprint(cookieHeader)
+        synchronized(lock) {
+            if (cookieFingerprint != digest || verifiedAtNanos == 0L) return false
+            val elapsed = nowNanos - verifiedAtNanos
+            return elapsed in 0 until windowMillis * 1_000_000L
+        }
+    }
+
+    fun clear() = synchronized(lock) {
+        cookieFingerprint = ""
+        verifiedAtNanos = 0L
+    }
+
+    private fun fingerprint(value: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+}
 
 class MainSessionExpiredException : IllegalStateException("登录已过期")
 
@@ -39,8 +83,10 @@ internal class SessionHealthProbe(
     private val transport: QueryHttpTransport = OkHttpQueryTransport(),
     private val url: String = "https://lnt.xmu.edu.cn/api/radar/rollcalls",
 ) {
-    fun check(cookieHeader: String): SessionHealth {
-        if (cookieHeader.isBlank()) return SessionHealth.UNKNOWN
+    fun check(cookieHeader: String): SessionHealth = checkWithRollcalls(cookieHeader).health
+
+    fun checkWithRollcalls(cookieHeader: String): SessionHealthProbeResult {
+        if (cookieHeader.isBlank()) return SessionHealthProbeResult(SessionHealth.UNKNOWN)
         return try {
             val response = transport.execute(
                 QueryHttpRequest(
@@ -55,32 +101,38 @@ internal class SessionHealthProbe(
                 ),
             )
             when {
-                response.code == 401 || response.code == 403 -> SessionHealth.EXPIRED
-                response.code in 300..399 && isKnownIdentityRedirect(response) -> SessionHealth.EXPIRED
-                response.code !in 200..299 -> SessionHealth.UNKNOWN
-                isKnownLoginForm(response.body) -> SessionHealth.EXPIRED
-                isRollcallListBody(response.body) -> SessionHealth.VALID
-                else -> SessionHealth.UNKNOWN
+                response.code == 401 || response.code == 403 -> {
+                    MainSessionFreshness.clear()
+                    SessionHealthProbeResult(SessionHealth.EXPIRED)
+                }
+                response.code in 300..399 && isKnownIdentityRedirect(response) -> {
+                    MainSessionFreshness.clear()
+                    SessionHealthProbeResult(SessionHealth.EXPIRED)
+                }
+                response.code !in 200..299 -> SessionHealthProbeResult(SessionHealth.UNKNOWN)
+                isKnownLoginForm(response.body) -> {
+                    MainSessionFreshness.clear()
+                    SessionHealthProbeResult(SessionHealth.EXPIRED)
+                }
+                else -> {
+                    val events = parseRollcallEventsFromBody(response.body)
+                    if (events != null) {
+                        MainSessionFreshness.markVerified(cookieHeader)
+                        SessionHealthProbeResult(SessionHealth.VALID, events)
+                    } else {
+                        SessionHealthProbeResult(SessionHealth.UNKNOWN)
+                    }
+                }
             }
         } catch (_: IOException) {
-            SessionHealth.UNKNOWN
+            SessionHealthProbeResult(SessionHealth.UNKNOWN)
         } catch (_: Throwable) {
             // 防御：非 IO 运行时异常（如解析/JSON 错误）也归为 UNKNOWN，
             // 避免冒泡到 probe 线程直接崩溃（启动探测应永不 crash）。
-            SessionHealth.UNKNOWN
+            SessionHealthProbeResult(SessionHealth.UNKNOWN)
         }
     }
 
     private fun isKnownIdentityRedirect(response: QueryHttpResponse): Boolean =
         isIdentityRedirect(response.url.ifBlank { url }, response.location)
-
-    /**
-     * 判定是否为「签到列表」的正常响应：必须能解析为 JSON 且包含 rollcalls 数组。
-     * 仅凭「能解析成 JSON」不足以免签：网关/服务端错误页也可能是 JSON
-     * （如 {"code":500,"msg":"..."}），若误判为有效会话会让签到在失效会话上白跑。
-     */
-    private fun isRollcallListBody(body: String): Boolean = runCatching {
-        JSONObject(body).optJSONArray("rollcalls") != null
-    }.getOrDefault(false)
-
 }

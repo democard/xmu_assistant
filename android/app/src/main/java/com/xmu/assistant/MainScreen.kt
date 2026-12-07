@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -202,6 +203,8 @@ internal fun MainScreen(
     page: String,
     openedEventId: String,
     identity: IdentityUiState,
+    /** 当前会话 Cookie（响应式）：仅畅课网页页使用，续登后跟随更新。 */
+    cookieHeader: String,
     setUsername: (String) -> Unit,
     setPassword: (String) -> Unit,
     notificationSettings: NotificationSettings,
@@ -256,6 +259,13 @@ internal fun MainScreen(
     val manualWeekRevision = remember { mutableIntStateOf(0) }
     var tronclassTargetEvent by remember { mutableStateOf<RollcallEvent?>(null) }
     var tronclassReturnPage by rememberSaveable { mutableStateOf("首页") }
+    val tronclassWebViewHost = remember { TronclassWebViewHost() }
+    DisposableEffect(Unit) {
+        onDispose { tronclassWebViewHost.destroy() }
+    }
+    LaunchedEffect(loggedIn, username) {
+        if (!loggedIn || username.isBlank()) tronclassWebViewHost.destroy()
+    }
     val upcomingHomeExams = remember(exam.summary) {
         val nowMillis = System.currentTimeMillis()
         exam.summary?.exams
@@ -338,7 +348,7 @@ internal fun MainScreen(
                                 onRefresh = {
                                     // 顶部按钮一键刷两块（独立互斥门，可并行）
                                     rollcall.refresh()
-                                    rollcall.refreshHistory()
+                                    rollcall.refreshHistory(forceVerifyAll = true)
                                 },
                                 onOpenTronclass = { event ->
                                     tronclassTargetEvent = event
@@ -348,13 +358,14 @@ internal fun MainScreen(
                             )
                             "畅课签到" -> TronclassRollcallPage(
                                 loggedIn = loggedIn,
-                                cookieHeader = settings.cookieHeader,
+                                cookieHeader = cookieHeader,
                                 username = username,
                                 password = password,
                                 targetEvent = tronclassTargetEvent ?: rollcall.events.firstOrNull(),
                                 onBack = { onModuleEntered(tronclassReturnPage) },
                                 onOpenStatus = { onModuleEntered("签到情况") },
-                                onCookieRefreshed = homeActions::syncRefreshedCookie,
+                                prepareSession = homeActions::prepareWebSession,
+                                webViewHost = tronclassWebViewHost,
                             )
                             "课表" -> SchedulePage(
                                 entries = schedule.entries,
@@ -417,6 +428,9 @@ internal fun MainScreen(
                                     ?.let { courseware.refreshErrors[it] }
                                     .orEmpty(),
                                 loggedIn = loggedIn,
+                                onCancelDownload = courseware::cancelDownload,
+                                onOpenItem = courseware::openItem,
+                                onShareItem = courseware::shareItem,
                             )
                             else -> key(page) {
                                 // 每页独立滚动状态：共享同一 ScrollState 会让切页后

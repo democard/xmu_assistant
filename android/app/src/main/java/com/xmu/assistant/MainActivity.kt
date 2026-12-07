@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,6 +67,8 @@ class MainActivity : ComponentActivity() {
         // 2) 教务会话保温——单请求探测既有教务 Cookie（滑动过期机制下保持热态），
         //    减少用户打开成绩/课表页时的完整 CAS 认证链。绝不自动续登（mayRelogin 恒 false）。
         lifecycleScope.launch(Dispatchers.IO) {
+            XmuNetworkObserver.register(applicationContext)
+            XmuHttpClients.prewarmXmuDns()
             val warmSettings = runCatching { AssistantSettings(this@MainActivity) }.getOrNull()
             ScheduleWidgetSyncWorker.scheduleDaily(applicationContext)
             if (warmSettings != null && warmSettings.scoreCookieHeader.isNotBlank()) {
@@ -130,6 +133,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPage: String = "", deepLinkSeq: Int = 1) {
     val settings = remember { AssistantSettings(activity) }
+    // 畅课 WebView 的 SSO Cookie 落盘通道：绑定后进程重启也能复用上次登录的会话，
+    // 否则每次重启后打开畅课网页都要为同步会话再走一遍 CAS 登录。
+    val tronclassWebSessionStore = remember {
+        TronclassWebSessionStore(
+            load = settings::tronclassWebSsoCookies,
+            save = settings::saveTronclassWebSsoCookies,
+            clear = settings::clearTronclassWebSsoCookies,
+        )
+    }
+    SideEffect { TronclassWebSessionCache.attach(tronclassWebSessionStore) }
     val sessionEpoch = ProcessSessionEpoch.instance
     val sessionOwner = remember { sessionEpoch.attachOwner() }
     // 组合作用域：随 Activity 销毁取消，替代裸 thread{}（防"页面已关还弹 Toast / 写已销毁状态"）。
@@ -441,6 +454,7 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
             setAcademicCacheJson = { settings.academicCacheJson = it },
             isSelectedCourse = { selectedCourse?.id == it },
             setPendingSessionRetry = { pendingSessionRetry = it },
+            selectedCourseTitle = { selectedCourse?.title.orEmpty() },
         )
     }
     // 异步加载课表缓存（文件 + 旧版加密 prefs 迁移）：避免启动首帧主线程磁盘 IO。
@@ -455,9 +469,12 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
     }
 
     fun clearLoggedOutUi() {
+        MainSessionFreshness.clear()
         activity.stopService(Intent(activity, RollcallMonitorService::class.java))
         cookieHeader = ""
         loggedIn = false
+        TronclassWebSessionCache.clear()
+        clearTronclassWebCookies()
         rollcall.clearAll()
         scores.clearAll()
         // 清成绩持久化与教务 cookie：避免换账号/重启后旧账号成绩与教务会话残留（串号/复活）
@@ -502,6 +519,7 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
     }
 
     fun invalidateMainSessionUi() {
+        MainSessionFreshness.clear()
         activity.stopService(Intent(activity, RollcallMonitorService::class.java))
         settings.cookieHeader = ""
         // scoreCookieHeader 是教务(ids/jw)身份域 cookie：不清会让自动续登失败路径
@@ -647,6 +665,10 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
                             sessionEpoch.completeLogin(loginAttempt, username, password)
                         ) {
                             settings.cookieHeader = result.cookieHeader
+                            // 与手动登录/畅课网页续登共用同一份 SSO Cookie 缓存：自动恢复登录成功后
+                            // 不回填，用户接着打开畅课网页会为同步会话再登录一次（背靠背 CAS）。
+                            TronclassWebSessionCache.update(accountUsername, result.ssoCookiesByOrigin)
+                            prewarmTronclassWebCookiesAsync(result.cookieHeader, result.ssoCookiesByOrigin)
                             settings.markLoginSucceeded()
                             cookieHeader = result.cookieHeader
                             loggedIn = true
@@ -764,10 +786,19 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
             return
         }
         workScope.launchStartupSessionWork(onFinished = { recovery.cancelProbe(probeToken) }) {
-            val health = SessionHealthProbe().check(capturedCookie)
+            val probeResult = SessionHealthProbe().checkWithRollcalls(capturedCookie)
             withContext(Dispatchers.Main) {
-                if (complete(decideStartupSessionAction(health, capturedPolicy, credentialsPresent))) {
+                if (complete(decideStartupSessionAction(probeResult.health, capturedPolicy, credentialsPresent))) {
                     recovery.finishProbe(probeToken, SystemClock.elapsedRealtime())
+                    if (probeResult.health == SessionHealth.VALID) {
+                        probeResult.rollcallEvents?.let { rollcall.applyStartupProbeEvents(it) }
+                        if (capturedUsername.isNotBlank()) {
+                            workScope.launch(Dispatchers.IO) {
+                                val cachedSso = TronclassWebSessionCache.get(capturedUsername)
+                                prewarmTronclassWebCookiesAsync(capturedCookie, cachedSso)
+                            }
+                        }
+                    }
                 } else recovery.cancelProbe(probeToken)
             }
         }
@@ -958,6 +989,8 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
         page = page,
         openedEventId = openedEventId,
         identity = IdentityUiState(username, password, loggedIn),
+        // 畅课网页页读取响应式会话 Cookie：续登后拿到的是新值，而不是 settings 里未触发重组的旧快照
+        cookieHeader = cookieHeader,
         setUsername = { username = it },
         setPassword = { password = it },
         notificationSettings = notificationSettings,

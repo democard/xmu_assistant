@@ -96,6 +96,9 @@ data class CoursewareUiItem(
     val failureReason: String = "",
     /** Stable upload/reference ID used to bind resumable bytes to a resource. */
     val resourceId: String = "",
+    val uploadId: String = "",
+    val savedPath: String = "",
+    val savedUri: String = "",
 )
 
 internal enum class KnownRollcallStatus {
@@ -171,9 +174,11 @@ fun shortCoursewareError(error: String): String {
         // 下载被平台拒绝（403 版权保护/防盗链）：不是登录过期，不应误导用户重新登录
         listOf("被平台拒绝", "无下载权限").any { it in error } -> COURSEWARE_STATUS_LIMITED
         listOf("网络失败", "timeout", "timed out", "connection", "network", "dns", "proxy").any { it in lowered } -> "网络失败"
-        listOf("登录过期", "401", "unauthorized").any { it in lowered } -> "登录过期"
+        listOf("登录已过期", "登录过期", "401", "unauthorized").any { it in lowered } -> "登录过期"
         listOf("forbidden", "permission").any { it in lowered } -> "平台限制"
         listOf("登录态", "无权访问", "权限", "拒绝").any { it in error } -> "登录过期"
+        "同名课件" in error -> "同名文件过多"
+        listOf("目录不可写", "存储空间", "no space", "enospc").any { it in lowered } -> "存储空间不足"
         listOf("404", "not found").any { it in lowered } -> "平台未提供地址"
         listOf("资源", "地址", "reference_id", "签名", "未返回", "缺少", "失效").any { it in error } -> "平台未提供地址"
         else -> COURSEWARE_STATUS_FAILED

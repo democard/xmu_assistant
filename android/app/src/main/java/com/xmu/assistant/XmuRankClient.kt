@@ -12,7 +12,7 @@ internal fun interface RankTransport { fun execute(path: String, form: Map<Strin
 
 /** No transparent retries or redirects for the non-idempotent application POST. */
 internal class RankOkHttpTransport : RankTransport {
-    private val http = XmuHttpClients.query.newBuilder().retryOnConnectionFailure(false).build()
+    private val http = XmuHttpClients.rank
     override fun execute(path: String, form: Map<String, String>?, cookie: String): RankResponse {
         require(path.startsWith("/jwapp/sys/jdfpm/") && !path.contains(".."))
         val builder = Request.Builder().url("https://jw.xmu.edu.cn$path")

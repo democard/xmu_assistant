@@ -42,6 +42,40 @@ class AcademicCacheTest {
     }
 
     @Test
+    fun `academic cache preserves uploadId resourceId savedPath savedUri and normalizes downloading`() {
+        val snapshot = AcademicCacheSnapshot(
+            coursewareByCourse = mapOf(
+                "course-1" to listOf(
+                    CoursewareUiItem(
+                        id = "item-1",
+                        courseId = "course-1",
+                        activityId = "act-1",
+                        title = "讲义",
+                        filename = "slides.pdf",
+                        type = "资料",
+                        referenceId = "ref-1",
+                        resourceId = "up-1",
+                        uploadId = "up-1",
+                        savedPath = "/data/user/0/slides.pdf",
+                        savedUri = "content://media/external/downloads/42",
+                        downloadStatus = COURSEWARE_STATUS_DOWNLOADING,
+                    ),
+                ),
+            ),
+            coursewareUpdatedAtMillis = mapOf("course-1" to 999L),
+        )
+
+        val decoded = academicCacheFromJson(academicCacheToJson(snapshot))
+        val item = decoded.coursewareByCourse.getValue("course-1").single()
+
+        assertEquals("up-1", item.uploadId)
+        assertEquals("up-1", item.resourceId)
+        assertEquals("/data/user/0/slides.pdf", item.savedPath)
+        assertEquals("content://media/external/downloads/42", item.savedUri)
+        assertEquals(COURSEWARE_STATUS_AVAILABLE, item.downloadStatus)
+    }
+
+    @Test
     fun `malformed academic cache becomes an empty snapshot`() {
         assertEquals(AcademicCacheSnapshot(), academicCacheFromJson("{not-json"))
         assertEquals(AcademicCacheSnapshot(), academicCacheFromJson(""))

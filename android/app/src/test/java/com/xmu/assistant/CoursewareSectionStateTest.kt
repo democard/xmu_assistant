@@ -154,4 +154,174 @@ class CoursewareSectionStateTest {
         assertTrue(harness.transport.requests.isEmpty())
         harness.gate.finish("courseware:${course.id}")
     }
+
+    @Test
+    fun `batch download short circuits on session expiry and persists completed outcomes`() {
+        val directory = java.nio.file.Files.createTempDirectory("section-batch").toFile()
+        try {
+            val item1 = CoursewareUiItem(
+                id = "cw-1",
+                courseId = course.id,
+                activityId = "act-1",
+                title = "讲义1",
+                filename = "one.pdf",
+                type = "资料",
+                sourceUrl = "https://fixture.invalid/one.pdf",
+            )
+            val item2 = CoursewareUiItem(
+                id = "cw-2",
+                courseId = course.id,
+                activityId = "act-2",
+                title = "讲义2",
+                filename = "two.pdf",
+                type = "资料",
+                sourceUrl = "https://fixture.invalid/two.pdf",
+            )
+            val toasts = mutableListOf<String>()
+            val pendingRetries = mutableListOf<ModuleReadRetry>()
+            val cacheWrites = mutableListOf<String>()
+            val gate = RequestGate()
+            val epoch = SessionEpoch()
+            val owner = epoch.attachOwner()
+            var cache = AcademicCacheSnapshot(
+                coursewareByCourse = mapOf(course.id to listOf(item1, item2)),
+                coursewareUpdatedAtMillis = mapOf(course.id to System.currentTimeMillis()),
+            )
+            var selectedId: String? = course.id
+            val state = CoursewareSectionState(
+                activity = Robolectric.buildActivity(Activity::class.java).setup().get(),
+                requestGate = gate,
+                sessionEpoch = epoch,
+                sessionOwner = owner,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                show = { toasts += it },
+                showWarning = { toasts += "WARN:$it" },
+                showError = { toasts += "ERR:$it" },
+                requireLogin = { true },
+                loggedIn = { true },
+                cookieHeader = { "session=fixture" },
+                busy = { "" },
+                setBusy = {},
+                selectedCourseId = { selectedId },
+                setSelectedCourseId = { selectedId = it },
+                academicCache = { cache },
+                setAcademicCache = {
+                    cache = it
+                    AcademicCacheSnapshot.updateProcessCache(it)
+                },
+                setAcademicCacheJson = { cacheWrites += it },
+                isSelectedCourse = { it == selectedId },
+                setPendingSessionRetry = { pendingRetries += it },
+                createCoursewareClient = { cookie ->
+                    CoursewareClient(
+                        cookieHeader = cookie,
+                        queryTransport = QueryHttpTransport { error("unused") },
+                        executorFactory = { size -> Executors.newFixedThreadPool(size) },
+                        fileDownloadTransport = FileDownloadTransport { request, target ->
+                            if (request.url.endsWith("one.pdf")) {
+                                target.writeText("ok")
+                                FileDownloadResult(200, "application/pdf")
+                            } else {
+                                FileDownloadResult(401, "application/pdf")
+                            }
+                        },
+                        downloadDirectory = directory,
+                    )
+                },
+                selectedCourseTitle = { course.title },
+            )
+
+            assertFalse(state.load(course))
+            state.toggleSelectAll()
+            state.downloadSelected()
+
+            assertTrue("下载未结束或续登未挂起", await { !state.downloadLoading && pendingRetries.isNotEmpty() })
+            assertEquals(ModuleReadRequest.COURSEWARE, pendingRetries.single().request)
+            assertEquals(course.id, pendingRetries.single().course?.id)
+            assertFalse("成功项应自动取消勾选", "cw-1" in state.selectedCoursewareIds)
+            assertTrue("失败项应保留勾选以便重试", "cw-2" in state.selectedCoursewareIds)
+            val cachedItems = cache.coursewareByCourse.getValue(course.id)
+            assertEquals(COURSEWARE_STATUS_SUCCESS, cachedItems[0].downloadStatus)
+            assertTrue(cachedItems[0].savedPath.endsWith("one.pdf"))
+            assertTrue(cacheWrites.isNotEmpty())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `cancelDownload resets downloading items and clears loading`() {
+        val gate = RequestGate()
+        val epoch = SessionEpoch()
+        val owner = epoch.attachOwner()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val directory = java.nio.file.Files.createTempDirectory("section-cancel").toFile()
+        try {
+            val item = CoursewareUiItem(
+                id = "cw-cancel",
+                courseId = course.id,
+                activityId = "act-1",
+                title = "大视频",
+                filename = "video.mp4",
+                type = "视频",
+                sourceUrl = "https://fixture.invalid/video.mp4",
+            )
+            var cache = AcademicCacheSnapshot(
+                coursewareByCourse = mapOf(course.id to listOf(item)),
+                coursewareUpdatedAtMillis = mapOf(course.id to System.currentTimeMillis()),
+            )
+            var selectedId: String? = course.id
+            val state = CoursewareSectionState(
+                activity = Robolectric.buildActivity(Activity::class.java).setup().get(),
+                requestGate = gate,
+                sessionEpoch = epoch,
+                sessionOwner = owner,
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                show = {},
+                requireLogin = { true },
+                loggedIn = { true },
+                cookieHeader = { "session=fixture" },
+                busy = { "" },
+                setBusy = {},
+                selectedCourseId = { selectedId },
+                setSelectedCourseId = { selectedId = it },
+                academicCache = { cache },
+                setAcademicCache = {
+                    cache = it
+                    AcademicCacheSnapshot.updateProcessCache(it)
+                },
+                setAcademicCacheJson = {},
+                isSelectedCourse = { it == selectedId },
+                setPendingSessionRetry = {},
+                createCoursewareClient = { cookie ->
+                    CoursewareClient(
+                        cookieHeader = cookie,
+                        queryTransport = QueryHttpTransport { error("unused") },
+                        executorFactory = { size -> Executors.newFixedThreadPool(size) },
+                        fileDownloadTransport = FileDownloadTransport { _, target ->
+                            entered.countDown()
+                            release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                            target.writeText("partial")
+                            FileDownloadResult(200, "video/mp4")
+                        },
+                        downloadDirectory = directory,
+                    )
+                },
+            )
+
+            state.load(course)
+            state.toggleSelectAll()
+            state.downloadSelected()
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            state.cancelDownload()
+
+            assertFalse(state.downloadLoading)
+            assertEquals(COURSEWARE_STATUS_AVAILABLE, state.coursewareItems.single().downloadStatus)
+            assertTrue(state.coursewareDownloadProgress.contains("已取消"))
+        } finally {
+            release.countDown()
+            directory.deleteRecursively()
+        }
+    }
 }

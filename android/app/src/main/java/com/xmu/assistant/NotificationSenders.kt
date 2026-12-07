@@ -1,8 +1,5 @@
 package com.xmu.assistant
 
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Properties
 import javax.mail.Message
 import javax.mail.PasswordAuthentication
@@ -10,6 +7,9 @@ import javax.mail.Session
 import javax.mail.Transport
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 fun rollcallNotificationBody(event: RollcallEvent, actionUrl: String): String {
     return buildList {
@@ -29,19 +29,16 @@ class PushPlusSender(
     fun send(title: String, body: String) {
         require(token.isNotBlank()) { "PushPlus token is empty" }
         val payload = """{"token":"${escapeJson(token)}","title":"${escapeJson(title)}","content":"${escapeJson(body)}","template":"txt"}"""
-        val conn = URL(endpoint).openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 8000
-            conn.readTimeout = 15000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
-            if (conn.responseCode !in 200..299) error("PushPlus failed: ${conn.responseCode}")
-            // 流读取后关闭、连接断开：避免 keep-alive 连接无法归还池（句柄累积）
-            val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val requestBody = OneShotRequestBody(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        val request = Request.Builder()
+            .url(endpoint)
+            .post(requestBody)
+            .build()
+        XmuHttpClients.notification.newCall(request).execute().use { response ->
+            if (response.code !in 200..299) error("PushPlus failed: ${response.code}")
+            val bodyText = response.body?.string().orEmpty()
             // 业务码 200 只代表请求已受理。HTML/缺失业务码不能当成功；此处不重发。
-            val acknowledgement = runCatching { org.json.JSONObject(response) }.getOrElse {
+            val acknowledgement = runCatching { org.json.JSONObject(bodyText) }.getOrElse {
                 error("PushPlus 返回异常，无法确认通知请求是否已受理")
             }
             val code = acknowledgement.opt("code")
@@ -50,8 +47,6 @@ class PushPlusSender(
             }
             // 避免 optInt 把 200.5 截成 200，兼容数字 200 和字符串 "200"。
             if (code.toString() != "200") error("PushPlus 发送失败（code=$code）")
-        } finally {
-            conn.disconnect()
         }
     }
 }

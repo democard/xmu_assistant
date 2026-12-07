@@ -522,6 +522,43 @@ class RollcallHistoryClientTest {
         assertEquals(STATUS_SIGNED, item.ownStatus)
     }
 
+    @Test
+    fun `selectRecentRollcalls reuses cachedStudentId and resolveOwnStatuses reuses old terminal cache`() {
+        val transport = FakeHistoryTransport(
+            courses = listOf(course("c1", "课程一", "2026-1")),
+            rollcallsByCourse = mapOf(
+                "c1" to listOf(
+                    rollcallJson("old-1", "2026-07-01T08:00:00"),
+                    rollcallJson("new-1", "2026-07-03T08:00:00"),
+                ),
+            ),
+            detailsByRollcallId = mapOf(
+                "old-1" to """{"student_rollcalls":[{"user_no":"u1","status":"signed"}]}""",
+                "new-1" to """{"student_rollcalls":[{"user_no":"u1","status":"not_signed"}]}""",
+            ),
+        )
+        val historyClient = client(transport)
+        val preview = historyClient.selectRecentRollcalls(
+            username = "u1",
+            preloadedCourses = fakeCourses(),
+            cachedStudentId = "s1",
+        )
+        assertFalse(transport.requests.any { "/api/profile" in it.url })
+
+        val oldItem = preview.first { it.rollcallId == "old-1" }.copy(ownStatus = STATUS_SIGNED)
+        val cutoffMillis = oldItem.sortKeyMillis!! + 60_000L
+        val resolved = historyClient.resolveOwnStatuses(
+            items = preview,
+            username = "u1",
+            reusableCacheById = mapOf("old-1" to oldItem),
+            reusableOlderThanMillis = cutoffMillis,
+        )
+        assertEquals(listOf("未签", STATUS_SIGNED), resolved.map { it.ownStatus })
+        // old-1 已达终态且早于阈值，不应再发 student_rollcalls 请求
+        assertFalse(transport.requests.any { "/old-1/student_rollcalls" in it.url })
+        assertTrue(transport.requests.any { "/new-1/student_rollcalls" in it.url })
+    }
+
     // ---- 夹具 ----
 
     private fun fakeCourses() = listOf(course("c1", "课程一", "2026-1"))

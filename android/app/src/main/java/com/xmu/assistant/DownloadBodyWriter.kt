@@ -54,7 +54,7 @@ internal object DownloadBodyWriter {
             copyBody(response, chunk)
             check(chunk.length() == range.endExclusive - range.start) { "下载范围数据不完整" }
             validateLength(response, chunk.length())
-            if (preserveOriginal) {
+            if (preserveOriginal && resumeFrom == 0L) {
                 Files.move(chunk.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
             } else {
                 FileOutputStream(target, resumeFrom > 0).use { output ->

@@ -449,4 +449,57 @@ class ExamSectionStateTest {
         assertTrue("确认真空未走清空分支", awaitCondition { state.summary?.exams?.isEmpty() == true && state.autoUpdated })
         assertEquals(0, ExamCache.loadTerm(app, "2025-2026-2")?.exams?.size)
     }
+
+    private fun assertEmptyTermStaysEmptyAfterReselect(refresh: (ExamSectionState) -> Unit) {
+        val term = "2025-2026-2"
+        ExamCache.saveTerm(app, summaryFor(term))
+        ExamCache.markProbed(app)
+        val loggedIn = AtomicBoolean(true)
+        val transport = StubSilentRefreshTransport(listOf(term), emptyMap())
+        val (state, gate) = newSilentRefreshHarness(transport, loggedIn, term)
+        awaitInitialCacheLoad(state)
+        refresh(state)
+        assertTrue("empty response must be applied", awaitCondition { state.summary?.exams?.isEmpty() == true })
+        assertTrue(awaitCondition { gate.tryStart("exam").also { if (it) gate.finish("exam") } })
+        loggedIn.set(false)
+        state.selectTerm("2025-2026-1")
+        state.selectTerm(term)
+        assertTrue("switching terms must not revive deleted exams", state.summary?.exams?.isEmpty() == true)
+        assertTrue(state.summary?.unarranged?.isEmpty() == true)
+    }
+
+    @Test
+    fun `manual empty refresh replaces the memory cache`() = assertEmptyTermStaysEmptyAfterReselect { it.refresh() }
+
+    @Test
+    fun `background empty check replaces the memory cache`() = assertEmptyTermStaysEmptyAfterReselect { it.checkChanges("2025-2026-2") }
+
+    @Test
+    fun `silent empty refresh replaces the memory cache`() = assertEmptyTermStaysEmptyAfterReselect { it.silentRefresh() }
+
+    @Test
+    fun `empty background result updates cache after switching to another term`() {
+        val term = "2025-2026-2"
+        val otherTerm = "2025-2026-1"
+        ExamCache.saveTerm(app, summaryFor(term))
+        ExamCache.saveTerm(app, summaryFor(otherTerm))
+        val loggedIn = AtomicBoolean(true)
+        val transport = StubSilentRefreshTransport(listOf(term, otherTerm), emptyMap())
+            .apply { blockFirstRequest = true }
+        val (state, gate) = newSilentRefreshHarness(transport, loggedIn, term)
+        awaitInitialCacheLoad(state)
+        state.checkChanges(term)
+        try {
+            assertTrue(transport.firstRequestArrived.await(5, TimeUnit.SECONDS))
+            state.selectTerm(otherTerm)
+        } finally {
+            transport.unblock()
+        }
+        assertTrue(awaitCondition { gate.tryStart("exam").also { if (it) gate.finish("exam") } })
+        assertEquals("the selected term must remain visible", otherTerm, state.summary?.termCode)
+        assertTrue(ExamCache.loadTerm(app, term)?.exams?.isEmpty() == true)
+        loggedIn.set(false)
+        state.selectTerm(term)
+        assertTrue(state.summary?.exams?.isEmpty() == true)
+    }
 }

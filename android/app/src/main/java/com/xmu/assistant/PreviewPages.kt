@@ -93,9 +93,10 @@ internal fun TutorialPage(scrollState: androidx.compose.foundation.ScrollState, 
             }
         }
         PreviewCard {
-            PreviewSectionHeader("后台保活与常见问题", "4 项")
+            PreviewSectionHeader("后台保活与常见问题", "5 项")
             PreviewListRow(R.drawable.ic_nav_bell, "后台保活建议", "请在系统电池设置中允许「无限制 / 允许后台运行」，并保持通知权限开启", trailing = {})
             PreviewListRow(R.drawable.ic_nav_check, "下拉磁贴快捷开关", "下拉系统快捷设置面板编辑添加「签到监控」磁贴，无需打开 App 即可启停", trailing = {})
+            PreviewListRow(R.drawable.ic_nav_help, "畅课扫码与上传文件", "畅课网页调起摄像头时点「允许」即可扫码签到；交作业可选本地文件或直接拍照上传", trailing = {})
             PreviewListRow(R.drawable.ic_nav_help, "课程或成绩刷不出来", "回到首页重新登录后再手动刷新对应页面", trailing = {})
             PreviewListRow(R.drawable.ic_nav_folder, "课件显示已保存入口", "部分视频/H5 资源受平台限制无法直链下载，助手已保存访问入口", trailing = {})
         }
@@ -413,6 +414,9 @@ internal fun CoursewarePreviewPage(
     coursewareLoading: Boolean,
     coursewareRefreshError: String,
     loggedIn: Boolean,
+    onCancelDownload: () -> Unit = {},
+    onOpenItem: (CoursewareUiItem) -> Unit = {},
+    onShareItem: (CoursewareUiItem) -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedYear by rememberSaveable { mutableStateOf("全部") }
@@ -423,14 +427,12 @@ internal fun CoursewarePreviewPage(
     val years = remember(courses) {
         listOf("全部") + courses.mapNotNull { courseYear(it.term) }.distinct().sortedDescending()
     }
+    LaunchedEffect(years) {
+        if (courses.isNotEmpty() && selectedYear !in years) selectedYear = "全部"
+    }
     val semesters = listOf("全部", "第一学期", "第二学期", "第三学期")
     val filtered = remember(courses, query, selectedYear, selectedSemester) {
-        courses.filter { course ->
-            val matchQuery = query.isBlank() || course.displayName.contains(query, ignoreCase = true)
-            val matchYear = selectedYear == "全部" || courseYear(course.term) == selectedYear
-            val matchSem = selectedSemester == "全部" || courseSemesterLabel(course.semesterCode, course.term) == selectedSemester
-            matchQuery && matchYear && matchSem
-        }
+        filterCourses(courses, selectedYear, selectedSemester, query)
     }
     val counts = remember(coursewareItems) { coursewareCounts(coursewareItems) }
     val allSelected = coursewareItems.isNotEmpty() && coursewareItems.all { it.id in selectedIds }
@@ -526,7 +528,8 @@ internal fun CoursewarePreviewPage(
                             .heightIn(max = 380.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(filtered, key = { it.id.ifBlank { it.displayName } }) { course ->
+                        items(count = filtered.size, key = { index -> "$index:${filtered[index].id}" }) { index ->
+                            val course = filtered[index]
                             val isSelected = course.id == selectedCourse?.id
                             val accent = scheduleCourseColor(course.title)
                             Surface(
@@ -697,8 +700,12 @@ internal fun CoursewarePreviewPage(
                                 enabled = selectedIds.isNotEmpty() && !downloadLoading,
                                 modifier = Modifier.weight(1f),
                             ) { Text(if (downloadLoading) "下载中" else "下载（${selectedIds.size}）") }
-                            OutlinedButton(onClick = onSelectAll, enabled = coursewareItems.isNotEmpty()) {
-                                Text(if (allSelected) "取消全选" else "全选")
+                            if (downloadLoading) {
+                                OutlinedButton(onClick = onCancelDownload) { Text("取消") }
+                            } else {
+                                OutlinedButton(onClick = onSelectAll, enabled = coursewareItems.isNotEmpty()) {
+                                    Text(if (allSelected) "取消全选" else "全选")
+                                }
                             }
                             OutlinedButton(onClick = onRefreshCourseware, enabled = !coursewareLoading) { Text("刷新") }
                         }
@@ -707,8 +714,15 @@ internal fun CoursewarePreviewPage(
                 if (coursewareItems.isEmpty() && !coursewareLoading) {
                     item { EmptyState("暂无课件", "刷新后显示平台提供的课程资料。") }
                 } else {
-                    items(coursewareItems, key = { it.id }) { item ->
-                        CoursewareItemCard(item, checked = item.id in selectedIds, onToggle = { onToggle(item.id) })
+                    items(count = coursewareItems.size, key = { index -> "$index:${coursewareItems[index].id}" }) { index ->
+                        val item = coursewareItems[index]
+                        CoursewareItemCard(
+                            item = item,
+                            checked = item.id in selectedIds,
+                            onToggle = { onToggle(item.id) },
+                            onOpen = { onOpenItem(item) },
+                            onShare = { onShareItem(item) },
+                        )
                     }
                 }
                 item { OutlinedButton(onClick = onOpenPlatform, modifier = Modifier.fillMaxWidth()) { Text("打开课程平台") } }

@@ -201,6 +201,37 @@ class RollcallStatusQueryTest {
         assertNull(RollcallEngine("session=fixture", details).pollWithDetails().single().ownStatus)
     }
 
+    @Test
+    fun `pollWithDetails fetches multiple distinct rollcalls concurrently and preserves order`() {
+        val arrived = java.util.concurrent.CountDownLatch(2)
+        val transport = QueryHttpTransport { request ->
+            if ("/student_rollcalls" in request.url) {
+                arrived.countDown()
+                check(arrived.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                    "multiple rollcall details did not run concurrently"
+                }
+                QueryHttpResponse(
+                    request.url,
+                    200,
+                    null,
+                    """{"student_rollcalls":[{"user_no":"me","status":"on_call"}]}""",
+                    emptyMap(),
+                )
+            } else {
+                QueryHttpResponse(
+                    request.url,
+                    200,
+                    null,
+                    """{"rollcalls":[{"rollcall_id":"a"},{"rollcall_id":"b"}]}""",
+                    emptyMap(),
+                )
+            }
+        }
+        val events = RollcallEngine("session=fixture", transport).pollWithDetails("me")
+        assertEquals(listOf("a", "b"), events.map { it.id })
+        assertEquals(listOf(STATUS_SIGNED, STATUS_SIGNED), events.map { it.ownStatus })
+    }
+
     private val knownLoginPage = """
         <html><form action="https://c-identity.xmu.edu.cn/auth/realms/xmu/login-actions/authenticate">
           <input name="username"><input name="password" type="password">

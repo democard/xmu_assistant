@@ -106,6 +106,7 @@ internal class HomeActions(
                             settings.password = accountPassword
                             settings.cookieHeader = result.cookieHeader
                             TronclassWebSessionCache.update(accountUsername, result.ssoCookiesByOrigin)
+                            prewarmTronclassWebCookiesAsync(result.cookieHeader, result.ssoCookiesByOrigin)
                             // 换账号登录：清掉上一个账号的教务(ids/jw) cookie 与全部数据残留
                             // （成绩持久化、课表、考试、提醒、桌面小卡片、课程缓存），
                             // 否则 B 账号直接看到 A 的成绩/课表/考试，A 的提醒继续对 B 触发（串号/串提醒）。
@@ -212,7 +213,6 @@ internal class HomeActions(
         ProcessSessionRecovery.coordinator.invalidate()
         settings.markUserLoggedOut()
         settings.clearSession()
-        TronclassWebSessionCache.clear()
         clearLoggedOutUi()
         setAccountTransitionInProgress(true)
         setBusy(BusyStates.LOGGING_OUT)
@@ -233,10 +233,28 @@ internal class HomeActions(
         }
     }
 
-    fun syncRefreshedCookie(newCookie: String) {
-        if (newCookie.isBlank()) return
-        settings.cookieHeader = newCookie
-        setCookieHeader(newCookie)
+    suspend fun prepareWebSession(username: String, password: String, cookieHeader: String): TronclassWebSessionOutcome? {
+        val session = sessionEpoch.snapshot(sessionOwner, cookieHeader)
+        fun isCurrent() = sessionEpoch.isCurrent(session) &&
+            settings.username == username && settings.cookieHeader == session.cookieHeader
+
+        if (!isCurrent()) return null
+        val outcome = prepareTronclassWebSession(
+            username,
+            password,
+            cookieHeader,
+            canRefresh = {
+                isCurrent() && settings.autoLoginPolicy == AutoLoginPolicy.ENABLED
+            },
+            skipProbeIfVerified = MainSessionFreshness.isRecentlyVerified(cookieHeader),
+        )
+        if (!isCurrent()) return null
+        if (outcome.refreshed) {
+            TronclassWebSessionCache.update(username, outcome.ssoCookies)
+            settings.cookieHeader = outcome.cookieHeader
+            setCookieHeader(outcome.cookieHeader)
+        }
+        return outcome
     }
 
     fun onStopMonitor(

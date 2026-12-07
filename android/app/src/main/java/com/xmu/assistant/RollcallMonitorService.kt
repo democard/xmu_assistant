@@ -15,7 +15,11 @@ import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.Condition
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 
 class RollcallMonitorService : Service() {
     @Volatile private var workerToken: Long? = null
@@ -100,12 +104,30 @@ class RollcallMonitorService : Service() {
      * 分段可中断等待：每 500ms 检查一次监控是否仍在运行，让「停止监控」立即生效，
      * 而不是等满整个轮询间隔（最长 300s）。等待本身不发起任何网络请求。
      */
-    private fun awaitInterruptible(token: Long, settings: AssistantSettings, totalMillis: Long) {
+    private fun awaitInterruptible(
+        token: Long,
+        settings: AssistantSettings,
+        totalMillis: Long,
+        wakeLock: ReentrantLock? = null,
+        wakeCondition: Condition? = null,
+        wakeOnNetworkRestore: Boolean = false,
+    ) {
+        val startGen = XmuNetworkObserver.currentGeneration()
         val deadline = SystemClock.elapsedRealtime() + totalMillis
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (!isMonitorRunActive(token, settings)) return
+        while (true) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0 || !isMonitorRunActive(token, settings)) return
+            if (wakeOnNetworkRestore && XmuNetworkObserver.currentGeneration() != startGen) return
             try {
-                Thread.sleep(500)
+                val slice = minOf(500L, remaining)
+                if (wakeOnNetworkRestore && wakeLock != null && wakeCondition != null) {
+                    wakeLock.withLock {
+                        if (XmuNetworkObserver.currentGeneration() != startGen || !isMonitorRunActive(token, settings)) return
+                        wakeCondition.await(slice, TimeUnit.MILLISECONDS)
+                    }
+                } else {
+                    Thread.sleep(slice)
+                }
             } catch (_: InterruptedException) {
                 return
             }
@@ -114,6 +136,11 @@ class RollcallMonitorService : Service() {
 
     private fun monitorLoop(token: Long) {
         val settings = AssistantSettings(this)
+        val wakeLock = ReentrantLock()
+        val wakeCondition = wakeLock.newCondition()
+        val unregisterNetworkListener = XmuNetworkObserver.addNetworkAvailableListener {
+            wakeLock.withLock { wakeCondition.signalAll() }
+        }
         // seen 去重集合持久化（观察记录③，自由区修复）：
         // 进程被杀后重启，恢复已处理过的签到 id，避免重复通知/重复应答。
         // 约束：绑定账号（cookie 变化即清空）；恢复后不跳过判读（pollOnce 照常，
@@ -224,10 +251,18 @@ class RollcallMonitorService : Service() {
                         ) return
                     }
                     if (!isMonitorRunActive(token, settings)) return
-                    awaitInterruptible(token, settings, 5000L)
+                    awaitInterruptible(
+                        token,
+                        settings,
+                        5000L,
+                        wakeLock = wakeLock,
+                        wakeCondition = wakeCondition,
+                        wakeOnNetworkRestore = true,
+                    )
                 }
             }
         } finally {
+            unregisterNetworkListener()
             monitorWorkerCoordinator.complete(token)
             if (workerToken == token) workerToken = null
             // worker 因会话过期/换号/停止退出后，Service 若继续前台常驻会顶着

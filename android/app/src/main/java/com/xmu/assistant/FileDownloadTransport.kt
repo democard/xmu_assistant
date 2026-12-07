@@ -18,6 +18,8 @@ internal data class FileDownloadRequest(
 internal data class FileDownloadResult(
     val code: Int,
     val contentType: String,
+    val contentDisposition: String = "",
+    val finalUrl: String = "",
 )
 
 internal fun interface FileDownloadTransport {
@@ -122,6 +124,8 @@ internal class OkHttpFileDownloadTransport(
                 val result = FileDownloadResult(
                     code = it.code,
                     contentType = contentTypeHeader,
+                    contentDisposition = it.header("Content-Disposition").orEmpty(),
+                    finalUrl = currentUrl,
                 )
                 if (it.code in setOf(200, 206) && DownloadBodyWriter.isFilePayload(contentTypeHeader)) {
                     val validator = if (safeResume && it.code == 200) {

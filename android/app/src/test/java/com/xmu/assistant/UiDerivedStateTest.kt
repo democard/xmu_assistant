@@ -57,6 +57,27 @@ class UiDerivedStateTest {
     }
 
     @Test
+    fun `courseware counts treat uploadId items as direct and failed-limited as limited`() {
+        val items = listOf(
+            CoursewareUiItem(
+                id = "up-only",
+                courseId = "c1",
+                activityId = "a1",
+                title = "讲义",
+                filename = "slides.pdf",
+                type = "资料",
+                uploadId = "u-1",
+                downloadStatus = "$COURSEWARE_STATUS_FAILED（$COURSEWARE_STATUS_LIMITED）",
+                failureReason = COURSEWARE_STATUS_LIMITED,
+            ),
+            coursewareItem(id = "entry"),
+        )
+
+        assertEquals(CoursewareCounts(direct = 1, entry = 1, limited = 1), coursewareCounts(items))
+        assertEquals("登录过期", shortCoursewareError("登录已过期"))
+    }
+
+    @Test
     fun `direct url counting covers the full download extension set`() {
         // 计数与下载共用 DIRECT_COURSEWARE_EXTENSIONS：.7z/.mov/.m4v/.mp3/.m4a
         // 等此前只在下载侧按直链处理、计数算「入口」，汇总行与实际行为不一致

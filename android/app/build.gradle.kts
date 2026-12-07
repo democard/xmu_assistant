@@ -11,8 +11,8 @@ android {
         applicationId = "com.xmu.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 48
-        versionName = "1.9.0"
+        versionCode = 55
+        versionName = "1.9.7"
         buildConfigField("boolean", "NETWORK_METRICS", "false")
     }
 
@@ -102,6 +102,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.webkit)
     implementation(libs.android.mail)
     implementation(libs.android.activation)
     implementation(libs.okhttp)

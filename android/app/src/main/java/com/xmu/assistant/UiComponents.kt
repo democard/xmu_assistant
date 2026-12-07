@@ -689,8 +689,17 @@ fun OptionRow(label: String, options: List<String>, selected: String, onSelected
 }
 
 @Composable
-fun CoursewareItemCard(item: CoursewareUiItem, checked: Boolean, onToggle: () -> Unit) {
-    val failed = item.downloadStatus.startsWith("下载失败")
+fun CoursewareItemCard(
+    item: CoursewareUiItem,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    onOpen: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+) {
+    val failed = item.downloadStatus.startsWith(COURSEWARE_STATUS_FAILED)
+    val canOpenFile = item.downloadStatus == COURSEWARE_STATUS_SUCCESS &&
+        (item.savedPath.isNotBlank() || item.savedUri.isNotBlank())
+    val canOpenEntry = item.downloadStatus == COURSEWARE_STATUS_ENTRY_SAVED
     InfoCard(container = if (failed) themeFailedCard() else MaterialTheme.colorScheme.surface) {
         // 整行可点（toggleable）：只有 Checkbox 可点命中率太低，触控/无障碍都不达标。
         Row(
@@ -720,8 +729,27 @@ fun CoursewareItemCard(item: CoursewareUiItem, checked: Boolean, onToggle: () ->
                 val reason = item.failureReason.ifBlank {
                     item.downloadStatus.substringAfter("下载失败（", "").substringBefore("）")
                 }
-                if (reason.isNotBlank() && failed) {
+                if (reason.isNotBlank() && failed && !item.downloadStatus.contains("（$reason）")) {
                     Text("失败原因：$reason", color = coursewareStatusColor(item.downloadStatus))
+                } else if (item.failureReason.isNotBlank() && !failed) {
+                    Text("说明：${item.failureReason}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if ((canOpenFile && (onOpen != null || onShare != null)) || (canOpenEntry && onOpen != null)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                if (canOpenFile) {
+                    if (onOpen != null) {
+                        OutlinedButton(onClick = onOpen) { Text("打开文件") }
+                    }
+                    if (onShare != null) {
+                        OutlinedButton(onClick = onShare) { Text("分享") }
+                    }
+                } else if (canOpenEntry && onOpen != null) {
+                    OutlinedButton(onClick = onOpen) { Text("打开入口") }
                 }
             }
         }

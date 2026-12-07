@@ -22,7 +22,9 @@ package com.xmu.assistant
  *        pushplus_token / notify_qq_mail / qq_sender / qq_password /
  *        qq_recipient / qq_ports / widget_enabled / manual_academic_week /
  *        manual_academic_week_by_term / widget_worker_logged_in（登录态，
- *        markLoginSucceeded 置 true / clearSession 置 false）
+ *        markLoginSucceeded 置 true / clearSession 置 false）/
+ *        tronclass_web_sso_cookies（畅课 WebView 免密 SSO Cookie：登录成功时由
+ *        TronclassWebSessionCache 写入，clearSession 与登出一并清除）
  * 2. exam_cache           【明文】ExamCache：考试安排多学期缓存（JSON 数组）。
  *    键：terms（学期列表）/ term_<code>（各学期摘要）/ last_probe_epoch_millis
  *    （学期窗口探测节流）。

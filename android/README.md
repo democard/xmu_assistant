@@ -13,7 +13,7 @@
 | 首页 | 登录、单屏查看今日课程与下节教室、近期考试倒计时、课堂监听开关、进行中签到直达与常用功能入口 |
 | 课表 | 周课表 / 日程视图、查看今天、跳转周次、本地微调课程安排、导出日历 |
 | 成绩 | 成绩与学分统计、GPA / 均分、模拟成绩计算、长图分享、专业排名与证明 |
-| 签到 | 查看进行中签到类型与进度、直接跳转畅课网页完成签到、回顾近期签到记录与本人出勤状态 |
+| 签到 | 查看进行中签到类型与进度、打开畅课网页（落在畅课首页）完成签到、回顾近期签到记录与本人出勤状态 |
 | 更多 | 畅课网页、课件批量下载、考试安排与提醒、通知渠道、监控间隔与外观策略、使用教程 |
 
 应用支持浅色、深色和跟随系统主题。切页、旋转时保留部分页面状态；登出或切换账号时隔离账号相关状态。快捷设置磁贴可启停签到监控，长按应用图标可直达签到情况、课表和成绩。
@@ -26,8 +26,23 @@
 - **专业排名**：手动查询或申请计算，已有完整记录可复用；成绩变化仅标记待更新。证明 PDF 支持系统导出和应用内清理，导出副本需自行删除。
 - **考试提醒**：精确闹钟和全屏提醒受系统权限限制，请按内置教程配置；不能保证系统限制后台时仍按时触发。
 - **课件下载**：支持课程搜索、学年学期筛选和批量下载；不能直接下载的条目保留平台入口。续传校验响应范围、长度、资源身份与版本，说明见下节。
+- **畅课网页**：统一落在畅课首页，点进课程签到；顶部「上页 / 首页 / 刷新 / 详情」可在网页历史与签到情况之间往返。二维码签到调摄像头、位置签到取定位，都只在网页发起请求时才弹系统授权；交作业等可选取本地文件或拍照上传，附件下载交给系统下载管理；校外链接用系统浏览器打开。会话只在确实过期时才续登，SSO Cookie 加密保存在本机并在登出时清除。
 
 v1.7.3 更新了日历事件标识。向已有旧版导入的日历再次导入可能形成重复事件，建议先移除旧导入再导入新版。
+
+### 1.9.7 · 相机与缓存修复
+
+真机排查确认扫码页实际位于 `https://c-mobile.xmu.edu.cn/scanner`。1.9.5 的相机增强只覆盖 `lnt.xmu.edu.cn`，因此未进入这个页面。1.9.6 将文档启动注入、页面补注入和脚本来源校验统一为这两个 HTTPS 校内来源，继续排除登录页。
+
+一加 13 上，WebView 的默认后摄选择落到长焦镜头，近处扫码会失焦。现在在网页未指定镜头或前摄时，优先选择 Android 明确标注的 0 号后摄；首次授权后才出现镜头名称时，释放临时摄像头再切换。无法识别该标签或主摄不可用时保留网页原选择，页面退出时清理尚未交付的相机流。
+
+保留旧式相机入口和已开启视频流的增强处理、高清尺寸兼容请求，以及相机关闭后的缩放清理。硬件变焦以轨道返回的实际倍率为准；设备未提供可用变焦时显示数字缩放。
+
+本轮整理补齐三处回归：硬件已放大时，变焦请求失败不会再叠加数字缩放或假报回到 1×；畅课移动首页完成加载后可复用 WebView，切出再返回不重复预检和重载；考试安排的成功空响应会同时更新磁盘和内存缓存，切换学期不会重新显示已删除的考试，晚到的启动缓存也不会覆盖新结果。考试后台检查的缓存写入移到 IO 线程，并合并了空数据的重复处理分支。
+
+数字缩放放大预览，不会增加摄像头画面细节。实际清晰度、对焦和扫码成功率需在手机上验证；控件显示的尺寸来自实际视频轨道。测试时检查放大、缩小、关闭后重新扫码，以及从其他页面返回后的状态。
+
+完整内容见 [1.9.7 发布说明](../documentation/releases/v1.9.7.md)与[验证记录](../documentation/verification-1.9.7.md)。
 
 ### 1.9.0 · 过渡版：下线自动签到、重做首页与畅课网页直达
 
@@ -78,13 +93,19 @@ cd android
 .\gradlew.bat :app:assembleRelease
 ```
 
+修改网页相机脚本时，在仓库根目录运行其 Node.js 回归测试：
+
+```powershell
+node --test android/app/src/test/js/tronclass-camera-enhancement.test.cjs
+```
+
 | 产物 | 相对 `android/` 的位置 |
 | --- | --- |
 | Release APK | `app/build/outputs/apk/release/app-release.apk` |
 | 单元测试报告 | `app/build/reports/tests/testDebugUnitTest/index.html` |
 | Lint 报告 | `app/build/reports/lint-results-debug.html` |
 
-1.8.4 的 Debug 全量 822 项测试通过，其中 19 项邮件回归通过；Lint 0 错误、6 警告。这些是历史发布数据，不代表当前源码验证。当前 1.8.6 的构建和测试结果见 [1.8.6 验证记录](../documentation/verification-1.8.6.md)。
+1.9.7 的 Android 单元与 Robolectric 测试 901 项、相机脚本回归 40 项通过；Lint 0 错误、42 警告。Release 构建、签名验证、模拟器覆盖升级与冷启动通过，详见 [1.9.7 验证记录](../documentation/verification-1.9.7.md)。
 
 仓库另带 `gradle/init.gradle` 作为可选镜像配置，可用 `-I gradle/init.gradle` 显式加载。依赖未缓存完整时，不要添加 `--offline`。
 
@@ -106,7 +127,7 @@ adb shell am start -n com.xmu.assistant/.MainActivity
 | 模块 | 相关文件 |
 | --- | --- |
 | 今日概览与课堂监听 | `HomePage.kt`、`RollcallMonitorService.kt`、`MonitorControlTileService.kt` |
-| 畅课网页直达与登录 | `TronclassWebViewPage.kt`、`TronclassLogin.kt`、`SessionHealth.kt`、`SessionRecovery.kt` |
+| 畅课网页直达与登录 | `TronclassWebViewPage.kt`、`TronclassWebPolicy.kt`、`TronclassLogin.kt`、`SessionHealth.kt`、`SessionRecovery.kt` |
 | 并发与旧请求隔离 | `RequestGate.kt`、`MonitorRunGate.kt`、`SessionEpoch.kt` |
 | 课表与小组件 | `XmuScheduleClient.kt`、`ScheduleWidgetProvider.kt` |
 | 成绩与图片分享 | `XmuScoreAutoQueryClient.kt`、`ScoreShare.kt` |

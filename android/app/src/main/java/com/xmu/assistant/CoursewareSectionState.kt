@@ -6,9 +6,12 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -51,6 +54,7 @@ internal class CoursewareSectionState(
     private val createCoursewareClient: (String) -> CoursewareClient = { cookie ->
         CoursewareClient(activity, cookie)
     },
+    private val selectedCourseTitle: () -> String = { "" },
 ) {
     var coursewareItems by mutableStateOf(emptyList<CoursewareUiItem>())
         private set
@@ -69,6 +73,9 @@ internal class CoursewareSectionState(
 
     var downloadLoading by mutableStateOf(false)
         private set
+
+    private var downloadJob: Job? = null
+    private var cancelDownloadFlag: AtomicBoolean? = null
 
     /** 加载某课程的课件列表。缓存优先：命中且未过期直接返回；强制刷新（forceRefresh）跳过缓存。 */
     fun load(
@@ -168,9 +175,15 @@ internal class CoursewareSectionState(
         if (!requestGate.tryStart("downloads")) return
         downloadLoading = true
         val sessionCookie = cookieHeader()
+        val courseTitle = selectedCourseTitle()
+        val targetCourseId = targets.firstOrNull()?.courseId.orEmpty()
         // 快照发起时的会话纪元：下载是后台线程写回，登出/重登/切换账号必须
         // 让旧回调失效（裸 cookie 比较拦不住「登出后同账号重登」的陈旧写回）。
         val session = sessionEpoch.snapshot(sessionOwner, sessionCookie)
+        val cancelFlag = AtomicBoolean(false)
+        val abortBatch = AtomicBoolean(false)
+        val sessionExpiredDetected = AtomicBoolean(false)
+        cancelDownloadFlag = cancelFlag
         coursewareItems = coursewareItems.map { item ->
             if (item.id in selectedCoursewareIds) {
                 item.copy(downloadStatus = COURSEWARE_STATUS_DOWNLOADING, failureReason = "")
@@ -180,25 +193,46 @@ internal class CoursewareSectionState(
         }
         coursewareDownloadProgress = "下载进度：下载中 ${targets.size} / 成功 0 / 失败 0"
         setBusy(BusyStates.DOWNLOADING_COURSEWARE)
-        scope.launchGatedRequest(requestGate, "downloads") {
+        var launchedJob: Job? = null
+        launchedJob = scope.launchGatedRequest(requestGate, "downloads") {
             try {
                 val files = AtomicInteger(0)
                 val entries = AtomicInteger(0)
                 val failed = AtomicInteger(0)
                 val done = AtomicInteger(0)
+                val outcomes = java.util.concurrent.ConcurrentHashMap<String, Triple<String, String, CoursewareDownloadOutcome?>>()
                 val client = createCoursewareClient(sessionCookie)
                 runCatching {
                     downloadCoursewareInParallel(targets) { item ->
-                        val outcome = runCatching { client.download(item) }
+                        if (abortBatch.get() || cancelFlag.get() || !sessionEpoch.isCurrent(session)) {
+                            return@downloadCoursewareInParallel
+                        }
+                        val outcome = runCatching { client.downloadWithDetail(item, courseTitle) }
+                        val err = outcome.exceptionOrNull()
+                        if (err is CancellationException || err is InterruptedException) {
+                            if (cancelFlag.get()) return@downloadCoursewareInParallel
+                        }
                         val status: String
                         val reason: String
                         outcome.onSuccess { result ->
-                            if (result == COURSEWARE_STATUS_ENTRY_SAVED) entries.incrementAndGet() else files.incrementAndGet()
-                        }.onFailure {
+                            if (result.status == COURSEWARE_STATUS_ENTRY_SAVED) {
+                                entries.incrementAndGet()
+                            } else {
+                                files.incrementAndGet()
+                            }
+                        }.onFailure { error ->
+                            if (error is MainSessionExpiredException) {
+                                sessionExpiredDetected.set(true)
+                                abortBatch.set(true)
+                            }
                             failed.incrementAndGet()
                         }
-                        status = outcome.getOrElse { error -> coursewareFailureStatus(error.message.orEmpty()) }
-                        reason = outcome.exceptionOrNull()?.message.orEmpty().let(::shortCoursewareError)
+                        status = outcome.fold(
+                            onSuccess = { it.status },
+                            onFailure = { error -> coursewareFailureStatus(error.message.orEmpty()) },
+                        )
+                        reason = if (outcome.isSuccess) "" else err?.message.orEmpty().let(::shortCoursewareError)
+                        outcomes[item.id] = Triple(status, reason, outcome.getOrNull())
                         val completed = done.incrementAndGet()
                         // boundedParallelMap 的 transform 是同步回调（非 suspend 上下文），
                         // 用 runOnUiThread 切主线程写 Compose 状态（与拆分前行为一致）。
@@ -206,13 +240,20 @@ internal class CoursewareSectionState(
                             if (sessionEpoch.accepts(session, cookieHeader(), loggedIn()) && isSelectedCourse(item.courseId)) {
                                 coursewareItems = coursewareItems.map { current ->
                                     if (current.courseId == item.courseId && current.id == item.id) {
+                                        val detail = outcome.getOrNull()
                                         current.copy(
                                             downloadStatus = status,
-                                            failureReason = if (outcome.isSuccess) "" else reason,
+                                            failureReason = reason,
+                                            savedPath = detail?.localPath?.takeIf { it.isNotBlank() } ?: current.savedPath,
+                                            savedUri = detail?.publicUri?.takeIf { it.isNotBlank() } ?: current.savedUri,
                                         )
                                     } else {
                                         current
                                     }
+                                }
+                                // 已成功项自动取消勾选，保留失败项方便用户一键重试
+                                if (outcome.isSuccess) {
+                                    selectedCoursewareIds = selectedCoursewareIds - item.id
                                 }
                                 coursewareDownloadProgress =
                                     "下载进度：下载中 ${targets.size - completed} / 成功 ${files.get() + entries.get()} / 失败 ${failed.get()}"
@@ -221,26 +262,117 @@ internal class CoursewareSectionState(
                     }
                 }.onFailure { error ->
                     // 协程取消不是「下载失败」：重抛，不弹失败 toast（转屏/离开页面属正常取消）
-                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    if (error is CancellationException) throw error
                     withContext(Dispatchers.Main) {
                         if (sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
                             showError("下载失败：${friendlyMessage(error)}")
                         }
                     }
                 }
-                withContext(Dispatchers.Main) {
-                    if (sessionEpoch.accepts(session, cookieHeader(), loggedIn()) && done.get() == targets.size) {
+                val persistPayload: Pair<Long, AcademicCacheSnapshot>? = withContext(Dispatchers.Main) {
+                    if (!sessionEpoch.accepts(session, cookieHeader(), loggedIn())) {
+                        return@withContext null
+                    }
+                    if (isSelectedCourse(targetCourseId)) {
+                        coursewareItems = coursewareItems.map { current ->
+                            if (current.courseId == targetCourseId && current.downloadStatus == COURSEWARE_STATUS_DOWNLOADING) {
+                                current.copy(downloadStatus = COURSEWARE_STATUS_AVAILABLE, failureReason = "")
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                    if (sessionExpiredDetected.get()) {
+                        showWarning("登录已过期，正在安全续登")
+                        if (targetCourseId.isNotBlank()) {
+                            setPendingSessionRetry(
+                                ModuleReadRetry(
+                                    ModuleReadRequest.COURSEWARE,
+                                    CourseSummary(id = targetCourseId, title = courseTitle),
+                                ),
+                            )
+                        }
+                    } else if (!cancelFlag.get() && done.get() > 0) {
                         show("下载完成：文件 ${files.get()}，入口 ${entries.get()}，失败 ${failed.get()}")
+                    }
+                    val existingCached = academicCache().coursewareByCourse[targetCourseId]
+                    if (existingCached != null && outcomes.isNotEmpty()) {
+                        val merged = existingCached.map { cachedItem ->
+                            val resultTriple = outcomes[cachedItem.id]
+                            if (resultTriple == null) {
+                                cachedItem
+                            } else {
+                                val (st, rsn, detail) = resultTriple
+                                cachedItem.copy(
+                                    downloadStatus = st,
+                                    failureReason = rsn,
+                                    savedPath = detail?.localPath?.takeIf { it.isNotBlank() } ?: cachedItem.savedPath,
+                                    savedUri = detail?.publicUri?.takeIf { it.isNotBlank() } ?: cachedItem.savedUri,
+                                )
+                            }
+                        }
+                        val updatedAt = academicCache().coursewareUpdatedAtMillis[targetCourseId]
+                            ?: System.currentTimeMillis()
+                        val updatedCache = academicCache().withCourseware(targetCourseId, merged, updatedAt)
+                        val revision = setAcademicCache(updatedCache)
+                        revision to updatedCache
+                    } else {
+                        null
+                    }
+                }
+                if (persistPayload != null) {
+                    val (revision, updatedCache) = persistPayload
+                    val persistJson = academicCacheToJson(updatedCache)
+                    if (sessionEpoch.isCurrent(session)) {
+                        AcademicCacheSnapshot.persistIfLatest(revision) {
+                            if (sessionEpoch.isCurrent(session)) {
+                                setAcademicCacheJson(persistJson)
+                            }
+                        }
                     }
                 }
             } finally {
                 // UI 收尾在 Main 完成；互斥门由任务完成回调释放，覆盖启动前取消。
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
-                    if (busy() == BusyStates.DOWNLOADING_COURSEWARE) setBusy(BusyStates.IDLE)
-                    downloadLoading = false
+                    if (downloadJob === launchedJob) {
+                        downloadJob = null
+                        if (cancelDownloadFlag === cancelFlag) cancelDownloadFlag = null
+                        if (busy() == BusyStates.DOWNLOADING_COURSEWARE) setBusy(BusyStates.IDLE)
+                        downloadLoading = false
+                    }
                 }
             }
         }
+        downloadJob = launchedJob
+    }
+
+    /** 取消当前下载批次；已写入的安全断点保留在 `.part` 中，下次可续传。 */
+    fun cancelDownload() {
+        cancelDownloadFlag?.set(true)
+        downloadJob?.cancel()
+        downloadJob = null
+        cancelDownloadFlag = null
+        coursewareItems = coursewareItems.map { item ->
+            if (item.downloadStatus == COURSEWARE_STATUS_DOWNLOADING) {
+                item.copy(downloadStatus = COURSEWARE_STATUS_AVAILABLE, failureReason = "")
+            } else {
+                item
+            }
+        }
+        coursewareDownloadProgress = "已取消下载，已完成文件已保留"
+        if (busy() == BusyStates.DOWNLOADING_COURSEWARE) setBusy(BusyStates.IDLE)
+        downloadLoading = false
+        show("已取消下载")
+    }
+
+    /** 打开已下载课件或入口链接。 */
+    fun openItem(item: CoursewareUiItem) {
+        openDownloadedCourseware(activity, item, showWarning)
+    }
+
+    /** 分享已下载课件文件。 */
+    fun shareItem(item: CoursewareUiItem) {
+        shareDownloadedCourseware(activity, item, showWarning)
     }
 
     /** 打开选中的课件（平台内链优先，缺省回退到课程学习页）。 */
@@ -266,6 +398,10 @@ internal class CoursewareSectionState(
 
     /** 登出/换号清理：清课件内存状态（课程列表/缓存由组合侧一并清理，与拆分前一致）。 */
     fun clearAll() {
+        cancelDownloadFlag?.set(true)
+        downloadJob?.cancel()
+        downloadJob = null
+        cancelDownloadFlag = null
         coursewareItems = emptyList()
         loadingIds = emptySet()
         refreshErrors = emptyMap()

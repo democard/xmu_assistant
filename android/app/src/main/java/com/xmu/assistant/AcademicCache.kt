@@ -230,20 +230,32 @@ private fun coursewareToJson(item: CoursewareUiItem): JSONObject = JSONObject()
     .put("type", item.type)
     .put("moduleName", item.moduleName)
     .put("referenceId", item.referenceId)
+    .put("resourceId", item.resourceId)
+    .put("uploadId", item.uploadId)
     .put("sourceUrl", item.sourceUrl)
     .put("downloadStatus", item.downloadStatus)
     .put("failureReason", item.failureReason)
+    .put("savedPath", item.savedPath)
+    .put("savedUri", item.savedUri)
 
-private fun coursewareFromJson(value: JSONObject): CoursewareUiItem = CoursewareUiItem(
-    id = value.optString("id"),
-    courseId = value.optString("courseId"),
-    activityId = value.optString("activityId"),
-    title = value.optString("title"),
-    filename = value.optString("filename"),
-    type = value.optString("type"),
-    moduleName = value.optString("moduleName"),
-    referenceId = value.optString("referenceId"),
-    sourceUrl = value.optString("sourceUrl"),
-    downloadStatus = value.optString("downloadStatus", COURSEWARE_STATUS_AVAILABLE),
-    failureReason = value.optString("failureReason"),
-)
+private fun coursewareFromJson(value: JSONObject): CoursewareUiItem {
+    val rawStatus = value.optString("downloadStatus", COURSEWARE_STATUS_AVAILABLE)
+    val normalizedStatus = if (rawStatus == COURSEWARE_STATUS_DOWNLOADING) COURSEWARE_STATUS_AVAILABLE else rawStatus
+    return CoursewareUiItem(
+        id = value.optString("id"),
+        courseId = value.optString("courseId"),
+        activityId = value.optString("activityId"),
+        title = value.optString("title"),
+        filename = value.optString("filename"),
+        type = value.optString("type"),
+        moduleName = value.optString("moduleName"),
+        referenceId = value.optString("referenceId"),
+        sourceUrl = value.optString("sourceUrl"),
+        downloadStatus = normalizedStatus,
+        failureReason = value.optString("failureReason"),
+        resourceId = value.optString("resourceId"),
+        uploadId = value.optString("uploadId"),
+        savedPath = value.optString("savedPath"),
+        savedUri = value.optString("savedUri"),
+    )
+}

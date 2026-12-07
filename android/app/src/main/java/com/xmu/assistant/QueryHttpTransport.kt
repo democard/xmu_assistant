@@ -72,7 +72,7 @@ internal class OkHttpQueryTransport(
     }
 }
 
-private class OneShotRequestBody(
+internal class OneShotRequestBody(
     private val delegate: RequestBody,
 ) : RequestBody() {
     override fun contentType() = delegate.contentType()

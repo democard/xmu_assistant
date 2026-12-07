@@ -69,6 +69,93 @@ class CoursewareClientTest {
         } finally { directory.deleteRecursively() }
     }
 
+    @Test fun `signed download endpoints keep order and dedup`() {
+        val client = CoursewareClient("", RecordingTransport { error("unused") }, { size -> Executors.newFixedThreadPool(size) })
+        val item = CoursewareUiItem(
+            id = "1", courseId = "c", activityId = "a", title = "t", filename = "a.pdf",
+            type = "文件", referenceId = "r", resourceId = "u",
+        )
+        assertEquals(
+            listOf(
+                "/api/uploads/reference/r/url",
+                "/api/uploads/reference/document/r/url?preview=true",
+                "/api/uploads/u/download-url-for-ai",
+            ),
+            client.signedDownloadEndpoints(item),
+        )
+    }
+
+    @Test fun `signed URL falls back to preview variant when reference endpoint is forbidden`() {
+        // 平台对 allow_download=false 的附件拒绝 reference 直链，预览变体仍给出真实地址
+        // （对齐桌面端 courseware.signed_url_endpoints）
+        val directory = java.nio.file.Files.createTempDirectory("preview-fallback").toFile()
+        val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val client = CoursewareClient(
+            "session=fixture",
+            RecordingTransport { request ->
+                requests += request.url
+                if (request.url.contains("/api/uploads/reference/video/r1/url?preview=true")) {
+                    QueryHttpResponse(request.url, 200, null, """{"url":"https://cdn.fixture.invalid/r1.mp4"}""", emptyMap())
+                } else {
+                    QueryHttpResponse(request.url, 403, null, "forbidden", emptyMap())
+                }
+            },
+            { size -> Executors.newFixedThreadPool(size) },
+            fileDownloadTransport = FileDownloadTransport { _, target ->
+                target.writeText("video-bytes")
+                FileDownloadResult(200, "video/mp4")
+            },
+            downloadDirectory = directory,
+        )
+        try {
+            val item = CoursewareUiItem(
+                id = "1", courseId = "c", activityId = "a", title = "lecture",
+                filename = "lecture.mp4", type = "视频", referenceId = "r1",
+            )
+
+            assertEquals(COURSEWARE_STATUS_SUCCESS, client.download(item))
+            assertEquals("video-bytes", File(directory, "lecture.mp4").readText())
+            val tried = requests.toList()
+            assertTrue(tried.first().endsWith("/api/uploads/reference/r1/url"))
+            assertTrue(tried.any { it.endsWith("/api/uploads/reference/video/r1/url?preview=true") })
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun `download uses upload id endpoint when reference id is absent`() {
+        val directory = java.nio.file.Files.createTempDirectory("upload-id-fallback").toFile()
+        val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val client = CoursewareClient(
+            "session=fixture",
+            RecordingTransport { request ->
+                requests += request.url
+                if (request.url.endsWith("/api/uploads/u-42/download-url-for-ai")) {
+                    QueryHttpResponse(request.url, 200, null, """{"url":"https://cdn.fixture.invalid/u-42.pdf"}""", emptyMap())
+                } else {
+                    QueryHttpResponse(request.url, 403, null, "forbidden", emptyMap())
+                }
+            },
+            { size -> Executors.newFixedThreadPool(size) },
+            fileDownloadTransport = FileDownloadTransport { _, target ->
+                target.writeText("pdf-bytes")
+                FileDownloadResult(200, "application/pdf")
+            },
+            downloadDirectory = directory,
+        )
+        try {
+            val item = CoursewareUiItem(
+                id = "2", courseId = "c", activityId = "a2", title = "handout",
+                filename = "handout.pdf", type = "文件", resourceId = "u-42",
+            )
+
+            assertEquals(COURSEWARE_STATUS_SUCCESS, client.download(item))
+            assertEquals("pdf-bytes", File(directory, "handout.pdf").readText())
+            assertEquals(
+                listOf(true),
+                requests.toList().map { it.endsWith("/api/uploads/u-42/download-url-for-ai") },
+            )
+        } finally { directory.deleteRecursively() }
+    }
+
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
@@ -458,6 +545,64 @@ class CoursewareClientTest {
     }
 
     @Test
+    fun `inferred extension commit is atomic with concurrent filename reservation`() {
+        val directory = temporaryFolder.newFolder("inferred-extension-race")
+        val commitEntered = CountDownLatch(1)
+        val releaseCommit = CountDownLatch(1)
+        val secondCallStarted = CountDownLatch(1)
+        val secondTransportStarted = CountDownLatch(1)
+        val client = CoursewareClient(
+            cookieHeader = "",
+            queryTransport = RecordingTransport { request ->
+                val signedUrl = if ("ref-explicit" in request.url) {
+                    "https://fixture.invalid/notes.pdf"
+                } else {
+                    "https://fixture.invalid/notes"
+                }
+                QueryHttpResponse(request.url, 200, null, """{"url":"$signedUrl"}""", emptyMap())
+            },
+            executorFactory = { size -> Executors.newFixedThreadPool(size) },
+            fileDownloadTransport = FileDownloadTransport { request, target ->
+                val explicitName = request.url.endsWith("/notes.pdf")
+                target.writeText(if (explicitName) "explicit-pdf" else "inferred-pdf")
+                if (explicitName) secondTransportStarted.countDown()
+                FileDownloadResult(200, "application/pdf")
+            },
+            downloadDirectory = directory,
+            fileMover = { source, target ->
+                if (source.name == "notes.part") {
+                    commitEntered.countDown()
+                    check(releaseCommit.await(5, TimeUnit.SECONDS))
+                }
+                java.nio.file.Files.move(source.toPath(), target.toPath())
+            },
+        )
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val inferred = executor.submit<String> {
+                client.download(directItem("notes", "inferred").copy(referenceId = "ref-inferred"))
+            }
+            assertTrue(commitEntered.await(5, TimeUnit.SECONDS))
+
+            val explicit = executor.submit<String> {
+                secondCallStarted.countDown()
+                client.download(directItem("notes.pdf", "explicit").copy(referenceId = "ref-explicit"))
+            }
+            assertTrue(secondCallStarted.await(5, TimeUnit.SECONDS))
+            assertFalse("second reservation must wait until the first commit finishes", secondTransportStarted.await(100, TimeUnit.MILLISECONDS))
+
+            releaseCommit.countDown()
+            assertEquals(COURSEWARE_STATUS_SUCCESS, inferred.get(5, TimeUnit.SECONDS))
+            assertEquals(COURSEWARE_STATUS_SUCCESS, explicit.get(5, TimeUnit.SECONDS))
+            assertEquals("inferred-pdf", File(directory, "notes.pdf").readText())
+            assertEquals("explicit-pdf", File(directory, "notes (2).pdf").readText())
+        } finally {
+            releaseCommit.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun `parallel same-name downloads reserve distinct final files`() {
         val directory = temporaryFolder.newFolder("same-name")
         val client = downloadClient(directory) { target ->
@@ -608,6 +753,226 @@ class CoursewareClientTest {
         assertTrue(isDirectCoursewareUrl("https://storage.example/course notes/file.pdf#page=1"))
         assertTrue(isDirectCoursewareUrl("https://storage.example/course notes/file.pdf?token=1#page=1"))
         assertFalse(isDirectCoursewareUrl("https://storage.example/view?name=file.pdf"))
+    }
+
+    @Test
+    fun `fetchCourseware remembers working endpoint template and skips detail call for inline uploads`() {
+        EndpointMemory.reset()
+        try {
+            val transport = RecordingTransport { request ->
+                when {
+                    request.url.endsWith("/courseware-activities") ->
+                        QueryHttpResponse(request.url, 404, null, "", emptyMap())
+                    request.url.contains("/api/courses/") && request.url.endsWith("/activities") ->
+                        QueryHttpResponse(
+                            request.url,
+                            200,
+                            null,
+                            """{"activities":[{"id":"act-inline","type":"file","title":"讲义","uploads":[{"id":"u1","reference_id":"ref-1","name":"slides.pdf"}]}]}""",
+                            emptyMap(),
+                        )
+                    request.url.contains("/api/course/") && request.url.endsWith("/activities") ->
+                        QueryHttpResponse(request.url, 404, null, "", emptyMap())
+                    else -> error("detail endpoint must be skipped when uploads are inlined: ${request.url}")
+                }
+            }
+            val client = CoursewareClient(
+                cookieHeader = "session=fixture",
+                queryTransport = transport,
+                executorFactory = { size -> Executors.newFixedThreadPool(size) },
+            )
+
+            val first = client.fetchCourseware("c1")
+            assertEquals("ref-1", first.single().referenceId)
+            val firstCount = transport.requests.size
+
+            val second = client.fetchCourseware("c2")
+            assertEquals("ref-1", second.single().referenceId)
+            // 第二次命中记忆的模板，只发 1 个请求（无 404 试错且无 detail 请求）
+            assertEquals(1, transport.requests.size - firstCount)
+        } finally {
+            EndpointMemory.reset()
+        }
+    }
+
+    @Test
+    fun `upload id null does not send reference id to download-url-for-ai`() {
+        val transport = RecordingTransport { request ->
+            when {
+                request.url.endsWith("/courseware-activities") ->
+                    QueryHttpResponse(
+                        request.url,
+                        200,
+                        null,
+                        """{"activities":[{"id":"act-1","type":"material","title":"讲义","uploads":[{"id":null,"reference_id":"ref-only","name":"slides.pdf"}]}]}""",
+                        emptyMap(),
+                    )
+                else -> error("unexpected request: ${request.url}")
+            }
+        }
+        val client = CoursewareClient("session=fixture", transport, { size -> Executors.newFixedThreadPool(size) })
+        val item = client.fetchCourseware("course-1").single()
+        val endpoints = client.signedDownloadEndpoints(item)
+
+        assertEquals("", item.uploadId)
+        assertEquals("ref-only", item.referenceId)
+        assertFalse(endpoints.any { "download-url-for-ai" in it })
+    }
+
+    @Test
+    fun `network error during signed url resolution throws network failure instead of permission refusal`() {
+        val directory = temporaryFolder.newFolder("signed-net-error")
+        val client = CoursewareClient(
+            cookieHeader = "session=fixture",
+            queryTransport = RecordingTransport { throw IOException("simulated timeout") },
+            executorFactory = { size -> Executors.newFixedThreadPool(size) },
+            downloadDirectory = directory,
+        )
+        val item = CoursewareUiItem(
+            id = "1",
+            courseId = "c",
+            activityId = "a",
+            title = "讲义",
+            filename = "slides.pdf",
+            type = "资料",
+            referenceId = "r1",
+            uploadId = "u1",
+        )
+
+        val error = assertThrows(IllegalStateException::class.java) { client.download(item) }
+        assertTrue(error.message.orEmpty().contains("网络失败"))
+        assertFalse(error.message.orEmpty().contains("无下载权限"))
+    }
+
+    @Test
+    fun `network failure takes precedence over another signed endpoint refusal`() {
+        val directory = temporaryFolder.newFolder("signed-mixed-error")
+        val client = CoursewareClient(
+            cookieHeader = "session=fixture",
+            queryTransport = RecordingTransport { request ->
+                when {
+                    request.url.endsWith("/api/uploads/reference/r1/url") ||
+                        request.url.endsWith("/api/uploads/u1/download-url-for-ai") ->
+                        QueryHttpResponse(request.url, 403, null, "forbidden", emptyMap())
+                    request.url.endsWith("/api/uploads/reference/document/r1/url?preview=true") ->
+                        throw IOException("simulated timeout")
+                    else -> error("unexpected request: ${request.url}")
+                }
+            },
+            executorFactory = { size -> Executors.newFixedThreadPool(size) },
+            downloadDirectory = directory,
+        )
+        val item = CoursewareUiItem(
+            id = "1",
+            courseId = "c",
+            activityId = "a",
+            title = "讲义",
+            filename = "slides.pdf",
+            type = "资料",
+            referenceId = "r1",
+            uploadId = "u1",
+        )
+
+        val error = assertThrows(IllegalStateException::class.java) { client.download(item) }
+        assertTrue(error.message.orEmpty().contains("网络失败"))
+        assertFalse(error.message.orEmpty().contains("无下载权限"))
+    }
+
+    @Test
+    fun `download falls back to next signed candidate when preview url serves html viewer or 403`() {
+        val directory = temporaryFolder.newFolder("download-stage-fallback")
+        val queryClient = CoursewareClient(
+            cookieHeader = "session=fixture",
+            queryTransport = RecordingTransport { request ->
+                when {
+                    request.url.endsWith("/api/uploads/reference/r1/url") ->
+                        QueryHttpResponse(request.url, 403, null, "forbidden", emptyMap())
+                    request.url.endsWith("/api/uploads/reference/document/r1/url?preview=true") ->
+                        QueryHttpResponse(request.url, 200, null, """{"url":"https://viewer.example/preview"}""", emptyMap())
+                    request.url.endsWith("/api/uploads/u1/download-url-for-ai") ->
+                        QueryHttpResponse(request.url, 200, null, """{"data":{"download_url":"https://cdn.example/final.pdf"}}""", emptyMap())
+                    else -> error("unexpected query: ${request.url}")
+                }
+            },
+            executorFactory = { size -> Executors.newFixedThreadPool(size) },
+            fileDownloadTransport = FileDownloadTransport { request, target ->
+                if (request.url == "https://viewer.example/preview") {
+                    FileDownloadResult(200, "text/html; charset=utf-8")
+                } else {
+                    target.writeText("%PDF-1.7-ok")
+                    FileDownloadResult(200, "application/pdf")
+                }
+            },
+            downloadDirectory = directory,
+        )
+        val item = CoursewareUiItem(
+            id = "1",
+            courseId = "c1",
+            activityId = "a1",
+            title = "课件",
+            filename = "slides.pdf",
+            type = "资料",
+            referenceId = "r1",
+            uploadId = "u1",
+        )
+
+        assertEquals(COURSEWARE_STATUS_SUCCESS, queryClient.download(item))
+        assertEquals("%PDF-1.7-ok", File(directory, "slides.pdf").readText())
+        assertTrue(directory.listFiles().orEmpty().none { it.name.endsWith(".part") })
+    }
+
+    @Test
+    fun `long cjk filename preserves extension within utf8 byte budget`() {
+        val directory = temporaryFolder.newFolder("long-cjk")
+        val client = downloadClient(directory) { target ->
+            target.writeText("pptx-bytes")
+            FileDownloadResult(200, "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+        }
+        val longName = "数据结构与算法讲义".repeat(20) + ".pptx"
+        val item = directItem(filename = longName).copy(
+            sourceUrl = "https://fixture.invalid/slides.pptx",
+        )
+
+        assertEquals(COURSEWARE_STATUS_SUCCESS, client.download(item))
+        val saved = directory.listFiles().orEmpty().single { !it.name.endsWith(".part") }
+        assertTrue("extension must survive truncation: ${saved.name}", saved.name.endsWith(".pptx"))
+        assertTrue(saved.name.toByteArray(Charsets.UTF_8).size <= 220)
+        assertEquals("pptx-bytes", saved.readText())
+    }
+
+    @Test
+    fun `extensionless filename infers extension from content disposition or content type`() {
+        val directory = temporaryFolder.newFolder("infer-ext")
+        val client = CoursewareClient(
+            cookieHeader = "session=fixture",
+            queryTransport = RecordingTransport { request ->
+                QueryHttpResponse(request.url, 200, null, """{"url":"https://cdn.example/blob"}""", emptyMap())
+            },
+            executorFactory = { size -> Executors.newFixedThreadPool(size) },
+            fileDownloadTransport = FileDownloadTransport { _, target ->
+                target.writeText("%PDF-inferred")
+                FileDownloadResult(
+                    code = 200,
+                    contentType = "application/pdf",
+                    contentDisposition = "attachment; filename*=UTF-8''%E7%AC%AC%E4%B8%80%E8%AE%B2.pdf",
+                )
+            },
+            downloadDirectory = directory,
+        )
+        val item = CoursewareUiItem(
+            id = "ext-1",
+            courseId = "c1",
+            activityId = "a1",
+            title = "第一讲 绪论",
+            filename = "第一讲 绪论",
+            type = "资料",
+            referenceId = "ref-ext",
+        )
+
+        val outcome = client.downloadWithDetail(item)
+        assertEquals(COURSEWARE_STATUS_SUCCESS, outcome.status)
+        assertTrue("inferred file must end with .pdf: ${outcome.localPath}", outcome.localPath.endsWith(".pdf"))
+        assertEquals("%PDF-inferred", File(outcome.localPath).readText())
     }
 
     private fun downloadClient(

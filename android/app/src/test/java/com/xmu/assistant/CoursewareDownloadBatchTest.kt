@@ -8,16 +8,16 @@ import org.junit.Test
 
 class CoursewareDownloadBatchTest {
     @Test
-    fun `selected courseware downloads use exactly two workers and preserve results`() {
+    fun `selected courseware downloads use three workers and preserve results`() {
         val active = AtomicInteger(0)
         val maximumActive = AtomicInteger(0)
-        val firstPair = CountDownLatch(2)
+        val firstWave = CountDownLatch(3)
 
         val results = downloadCoursewareInParallel((1..5).toList()) { value ->
             val current = active.incrementAndGet()
             maximumActive.updateAndGet { previous -> maxOf(previous, current) }
-            firstPair.countDown()
-            check(firstPair.await(2, TimeUnit.SECONDS)) { "two downloads did not overlap" }
+            firstWave.countDown()
+            check(firstWave.await(2, TimeUnit.SECONDS)) { "three downloads did not overlap" }
             try {
                 value * 10
             } finally {
@@ -25,7 +25,7 @@ class CoursewareDownloadBatchTest {
             }
         }
 
-        assertEquals(2, maximumActive.get())
+        assertEquals(3, maximumActive.get())
         assertEquals(listOf(10, 20, 30, 40, 50), results)
     }
 }

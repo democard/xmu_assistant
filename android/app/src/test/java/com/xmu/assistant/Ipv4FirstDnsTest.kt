@@ -59,6 +59,37 @@ class Ipv4FirstDnsTest {
         assertEquals(listOf(v6a, v6b), dns.lookup("ids.xmu.edu.cn"))
     }
 
+    @Test
+    fun `caching dns reuses resolved addresses until ttl expires or invalidated`() {
+        var now = 1_000L
+        var lookups = 0
+        val delegate = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                lookups += 1
+                return listOf(if (lookups == 1) v4a else v4b)
+            }
+        }
+        val dns = CachingDns(delegate = delegate, ttlMillis = 5_000L, nowMillis = { now })
+
+        assertEquals(listOf(v4a), dns.lookup("lnt.xmu.edu.cn"))
+        now += 1_000L
+        assertEquals(listOf(v4a), dns.lookup("lnt.xmu.edu.cn"))
+        assertEquals(1, lookups)
+
+        // 过期后重新解析
+        now += 5_000L
+        assertEquals(listOf(v4b), dns.lookup("lnt.xmu.edu.cn"))
+        assertEquals(2, lookups)
+
+        // 显式失效/清空后重新解析
+        dns.invalidate("lnt.xmu.edu.cn")
+        assertEquals(listOf(v4b), dns.lookup("lnt.xmu.edu.cn"))
+        assertEquals(3, lookups)
+        dns.clear()
+        assertEquals(listOf(v4b), dns.lookup("lnt.xmu.edu.cn"))
+        assertEquals(4, lookups)
+    }
+
     private fun dnsReturning(vararg addresses: InetAddress): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> = addresses.toList()
     }

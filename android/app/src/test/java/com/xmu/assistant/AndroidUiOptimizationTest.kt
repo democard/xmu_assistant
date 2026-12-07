@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -202,5 +204,63 @@ class AndroidUiOptimizationTest {
         composeRule.onNodeWithText("线性代数").performClick()
         composeRule.runOnIdle { assertEquals("线性代数", selectedTitle) }
         composeRule.onNodeWithText("选择课程").assertDoesNotExist()
+    }
+
+    @Test
+    fun `courseware preview page renders duplicate course and item ids without crashing`() {
+        val dupCourses = listOf(
+            CourseSummary("dup-c", "高等数学（上）", "2025-2026 第一学期", "2025-1"),
+            CourseSummary("dup-c", "高等数学（下）", "2025-2026 第二学期", "2025-2"),
+        )
+        val dupItems = listOf(
+            CoursewareUiItem(
+                id = "dup-item",
+                courseId = "dup-c",
+                activityId = "a1",
+                title = "第一章课件",
+                filename = "ch1.pdf",
+                type = "资料",
+                downloadStatus = COURSEWARE_STATUS_SUCCESS,
+                savedPath = "/tmp/ch1.pdf",
+            ),
+            CoursewareUiItem(
+                id = "dup-item",
+                courseId = "dup-c",
+                activityId = "a2",
+                title = "第二章课件",
+                filename = "ch2.pdf",
+                type = "资料",
+            ),
+        )
+        composeRule.setContent {
+            XmuMobileTheme {
+                CoursewarePreviewPage(
+                    courses = dupCourses,
+                    selectedCourse = dupCourses.first(),
+                    coursewareItems = dupItems,
+                    selectedIds = emptySet(),
+                    onRefreshCourses = {},
+                    onCourseSelected = {},
+                    onToggle = {},
+                    onSelectAll = {},
+                    onDownload = {},
+                    onRefreshCourseware = {},
+                    onOpenPlatform = {},
+                    downloadProgress = "",
+                    downloadLoading = false,
+                    coursesLoading = false,
+                    coursesRefreshError = "",
+                    coursewareLoading = false,
+                    coursewareRefreshError = "",
+                    loggedIn = true,
+                )
+            }
+        }
+        composeRule.onNodeWithText("第一章课件").assertExists()
+        composeRule.onNodeWithText("第二章课件").assertExists()
+        composeRule.onNodeWithText("打开文件").assertExists()
+        composeRule.onNodeWithText("换课 ▾").performClick()
+        composeRule.onAllNodesWithText("高等数学（上）").assertCountEquals(2)
+        composeRule.onNodeWithText("高等数学（下）").assertExists()
     }
 }

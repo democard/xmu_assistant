@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider 路径授权：仅暴露应用私有 files/images 与 cache/exports 两个子目录，
-     前者供 Android 8.0-9（API<29）分享成绩长图使用，后者供课表 ICS 导出分享；
+<!-- FileProvider 路径授权：仅暴露应用私有 files/images、cache/exports 与 cache/tronclass_uploads
+     三个子目录，前者供 Android 8.0-9（API<29）分享成绩长图使用，中者供课表 ICS 导出分享，
+     后者供畅课网页「拍照上传」暂存（WebView 文件选择器带回相机选项时交相机写入）；
      其他目录一律不暴露，避免分享越权。 -->
 <paths>
     <files-path name="shared_images" path="images/" />
     <cache-path name="exports" path="exports/" />
+    <cache-path name="tronclass_uploads" path="tronclass_uploads/" />
+    <external-files-path name="courseware_external" path="Download/xmu助手课件/" />
+    <files-path name="courseware_internal" path="xmu助手课件/" />
 </paths>

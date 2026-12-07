@@ -91,4 +91,17 @@ class ExamCacheInitializationLifecycleTest {
             assertEquals(cachedSummary("2025-2026-1"), state.summary)
         }
     }
+
+    @Test
+    fun `late initial cache cannot overwrite a newer memory entry`() {
+        val term = "2025-2026-1"
+        val updated = cachedSummary(term).copy(exams = emptyList())
+        simulate(action = { state ->
+            ExamCache.saveTerm(org.robolectric.RuntimeEnvironment.getApplication(), updated)
+            state.selectTerm(term)
+        }) { state ->
+            state.selectTerm(term)
+            assertEquals("switching terms must not revive the older startup snapshot", updated, state.summary)
+        }
+    }
 }

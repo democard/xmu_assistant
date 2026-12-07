@@ -15,63 +15,45 @@ class RollcallEngine internal constructor(
         val json = getStatusJson("$baseUrl/api/radar/rollcalls")
         // 空数组是正常的「没有签到」；缺字段/错误类型则不能当作健康空列表，
         // 否则网关错误 JSON 会让监控清除失败状态并静默漏掉签到。
-        val rollcalls = json.optJSONArray("rollcalls")
+        val events = parseRollcallEvents(json)
             ?: error("签到列表格式异常：缺少有效的 rollcalls 数组")
-        return (0 until rollcalls.length()).mapNotNull { index ->
-            val item = rollcalls.optJSONObject(index) ?: return@mapNotNull null
-            // optRealString：显式 null 会被 optString 读成 "null"，穿透 isBlank 守卫
-            val id = item.optRealString("rollcall_id").ifBlank { item.optRealString("id") }
-            // 无 id 的事件无法去重（所有空 id 共享同一个去重键，后续事件会被误判重复丢弃），直接跳过
-            if (id.isBlank()) return@mapNotNull null
-            val deadline = firstString(
-                item, "deadline", "rollcall_end_time", "end_time", "expired_at", "expire_at", "expires_at",
-            )
-            RollcallEvent(
-                id = id,
-                courseTitle = firstString(item, "course_title", "course_name").ifBlank { "未知课程" },
-                teacher = listOf(item.optRealString("department_name"), item.optRealString("created_by_name"))
-                    .filter { it.isNotBlank() }
-                    .joinToString(" ")
-                    .ifBlank { "未知" },
-                type = when {
-                    item.optBoolean("is_radar") -> "雷达签到"
-                    item.optBoolean("is_number") -> "数字签到"
-                    else -> "二维码签到"
-                },
-                status = normalizedRollcallStatus(item.optRealString("status", "unknown")),
-                deadline = deadline,
-                remainingSeconds = remainingSecondsFromDeadline(deadline),
-                isExpired = item.optBoolean("is_expired", false),
-                courseId = item.optRealString("course_id").ifBlank { item.optJSONObject("course")?.optRealString("id").orEmpty() },
-                rollcallTime = firstString(item, "rollcall_time", "start_time", "created_at", "time"),
-            )
-        }
+        MainSessionFreshness.markVerified(cookieHeader)
+        return events
     }
 
-    /** 页面和监控共用：每个活动 id 同轮最多一次只读明细 GET。 */
-    fun pollWithDetails(username: String = ""): List<RollcallEvent> {
-        val detailById = mutableMapOf<String, JSONObject?>()
-        return pollOnce().map { event ->
-            val detail = if (detailById.containsKey(event.id)) {
-                detailById[event.id]
-            } else {
-                val loaded = try {
-                    getStudentRollcallDetail(event.id)
-                } catch (error: MainSessionExpiredException) {
-                    throw error
-                } catch (_: Throwable) {
-                    null
-                }
-                detailById[event.id] = loaded
-                loaded
+    /** 页面和监控共用：每个活动 id 同轮最多一次只读明细 GET，多条活动并发拉取。 */
+    fun pollWithDetails(username: String = ""): List<RollcallEvent> =
+        hydrateDetails(pollOnce(), username)
+
+    fun hydrateDetails(baseEvents: List<RollcallEvent>, username: String = ""): List<RollcallEvent> {
+        if (baseEvents.isEmpty()) return emptyList()
+        val distinctIds = baseEvents.map { it.id }.distinct()
+        val detailById: Map<String, JSONObject?> = if (distinctIds.size == 1) {
+            val id = distinctIds.single()
+            mapOf(id to fetchStudentRollcallDetailOrNull(id))
+        } else {
+            val details = boundedParallelMap(distinctIds, MAX_PARALLEL_DETAILS) { id ->
+                fetchStudentRollcallDetailOrNull(id)
             }
-            val parsed = detail?.let { parseStudentRollcallDetails(it, username) }
+            distinctIds.zip(details).toMap()
+        }
+        return baseEvents.map { event ->
+            val parsed = detailById[event.id]?.let { parseStudentRollcallDetails(it, username) }
             event.copy(
                 numberCode = "",
                 progress = parsed?.progress,
                 ownStatus = parsed?.ownStatus,
             )
         }
+    }
+
+    private fun fetchStudentRollcallDetailOrNull(rollcallId: String): JSONObject? = try {
+        getStudentRollcallDetail(rollcallId)
+    } catch (error: MainSessionExpiredException) {
+        MainSessionFreshness.clear()
+        throw error
+    } catch (_: Throwable) {
+        null
     }
 
     private fun getStatusJson(url: String): JSONObject {
@@ -88,15 +70,26 @@ class RollcallEngine internal constructor(
                 operation = NetworkOperation.ROLLCALL_STATUS,
             ),
         )
-        if (response.code == 401 || response.code == 403) throw MainSessionExpiredException()
+        if (response.code == 401 || response.code == 403) {
+            MainSessionFreshness.clear()
+            throw MainSessionExpiredException()
+        }
         // 会话过期时平台返回 302 跳身份域而非 401（query 客户端 followRedirects=false），
         // 误判为「网络失败」会让自动续登永不触发、签到静默失效
         if (response.code in 300..399 && isIdentityRedirect(response.url, response.location)) {
+            MainSessionFreshness.clear()
             throw MainSessionExpiredException()
         }
         if (response.code !in 200..299) error("网络失败：${response.code}")
-        if (isKnownLoginForm(response.body)) throw MainSessionExpiredException()
+        if (isKnownLoginForm(response.body)) {
+            MainSessionFreshness.clear()
+            throw MainSessionExpiredException()
+        }
         return JSONObject(response.body)
+    }
+
+    private companion object {
+        const val MAX_PARALLEL_DETAILS = 4
     }
 
     private fun getStudentRollcallDetail(rollcallId: String): JSONObject? {
@@ -146,5 +139,42 @@ fun findNumberCode(value: Any?, depth: Int = 0): String? {
         }
         is JSONArray -> (0 until value.length()).asSequence().firstNotNullOfOrNull { findNumberCode(value.opt(it), depth + 1) }
         else -> null
+    }
+}
+
+internal fun parseRollcallEventsFromBody(body: String): List<RollcallEvent>? = runCatching {
+    parseRollcallEvents(JSONObject(body))
+}.getOrNull()
+
+internal fun parseRollcallEvents(json: JSONObject): List<RollcallEvent>? {
+    val rollcalls = json.optJSONArray("rollcalls") ?: return null
+    return (0 until rollcalls.length()).mapNotNull { index ->
+        val item = rollcalls.optJSONObject(index) ?: return@mapNotNull null
+        // optRealString：显式 null 会被 optString 读成 "null"，穿透 isBlank 守卫
+        val id = item.optRealString("rollcall_id").ifBlank { item.optRealString("id") }
+        // 无 id 的事件无法去重（所有空 id 共享同一个去重键，后续事件会被误判重复丢弃），直接跳过
+        if (id.isBlank()) return@mapNotNull null
+        val deadline = firstString(
+            item, "deadline", "rollcall_end_time", "end_time", "expired_at", "expire_at", "expires_at",
+        )
+        RollcallEvent(
+            id = id,
+            courseTitle = firstString(item, "course_title", "course_name").ifBlank { "未知课程" },
+            teacher = listOf(item.optRealString("department_name"), item.optRealString("created_by_name"))
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .ifBlank { "未知" },
+            type = when {
+                item.optBoolean("is_radar") -> "雷达签到"
+                item.optBoolean("is_number") -> "数字签到"
+                else -> "二维码签到"
+            },
+            status = normalizedRollcallStatus(item.optRealString("status", "unknown")),
+            deadline = deadline,
+            remainingSeconds = remainingSecondsFromDeadline(deadline),
+            isExpired = item.optBoolean("is_expired", false),
+            courseId = item.optRealString("course_id").ifBlank { item.optJSONObject("course")?.optRealString("id").orEmpty() },
+            rollcallTime = firstString(item, "rollcall_time", "start_time", "created_at", "time"),
+        )
     }
 }

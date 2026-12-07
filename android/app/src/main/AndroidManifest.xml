@@ -7,6 +7,7 @@
          本应用不在 Play 上架，specialUse 无需审核；API 29-34 仍走 dataSync（无超时）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 考试强提醒：精确闹钟（Android 12+ 需授权）+ 全屏通知（Android 14+ 需授权） -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -14,6 +15,15 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- 一加/ColorOS/MIUI 等桌面固定 Widget 需此权限，缺失会被静默拒绝（AddItemActivity 立即 finish） -->
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
+    <!-- 畅课内嵌网页按需授权（都不在启动时索取，只有网页发起对应请求时才弹系统授权窗）：
+         CAMERA  —— 二维码签到调摄像头扫码、交作业拍照上传；不声明则 WebView 的 getUserMedia 必然失败。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <!-- 位置签到：网页读取定位。Android 12+ 用户可只给「大致位置」即可用。 -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <application
         android:label="@string/app_name"

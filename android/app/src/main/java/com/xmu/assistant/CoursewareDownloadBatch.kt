@@ -5,6 +5,6 @@ internal fun <T, R> downloadCoursewareInParallel(
     download: (T) -> R,
 ): List<R> = boundedParallelMap(
     items = items,
-    maxParallel = 2,
+    maxParallel = 3,
     transform = download,
 )

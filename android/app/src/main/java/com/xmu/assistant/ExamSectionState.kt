@@ -49,11 +49,8 @@ internal class ExamSectionState(
     private val scoreCookieHeader: () -> String,
     private val setScoreCookieHeader: (String) -> Unit,
     private val reminderSettings: () -> ExamReminderSettings,
-    /** 客户端工厂注入（A2 行为测试用 fake transport；默认与原内联构造逐字等价）。 */
-    private val createExamClient: (String, String, String, () -> Boolean) -> XmuExamClient =
-        { accountUsername, accountPassword, cookie, mayRelogin ->
-            XmuExamClient(cookie, accountUsername, accountPassword, mayRelogin = mayRelogin)
-        },
+    /** 客户端工厂注入（A2 行为测试用 fake transport；默认走 defaultExamClient 以复用连续切学期的应用会话）。 */
+    private val createExamClient: ((String, String, String, () -> Boolean) -> XmuExamClient)? = null,
     // null = 未指定（首次创建）：取缓存学期列表的第一个；显式空串（Saver 恢复无选择）保持空
     selectedTermInitial: String? = null,
     manuallySelectedInitial: Boolean = false,
@@ -88,6 +85,8 @@ internal class ExamSectionState(
     // 状态世代（仅主线程读写）：clearAll 递增，磁盘缓存回填携带起始世代，
     // 晚于登出清理落地的回填直接丢弃（防登出后旧缓存回灌界面）。
     private var stateGeneration = 0
+    private val memoryTermCache = mutableMapOf<String, XmuTermExamSummary>()
+    private var lastExamAppOpenedCookie = ""
 
     init {
         // 构造期不再做主线程磁盘 IO（体检 P2）：此前 loadTerms + loadTerm 在组合期间
@@ -101,9 +100,10 @@ internal class ExamSectionState(
             val restoredSummary = ExamCache.loadTerm(activity, restoredTerm)
             withContext(Dispatchers.Main) {
                 if (stateGeneration != generationAtStart) return@withContext
+                if (restoredSummary != null) memoryTermCache.putIfAbsent(restoredTerm, restoredSummary)
                 if (validTerms.isEmpty()) validTerms = restoredTerms
                 if (selectedTerm.isBlank()) selectedTerm = restoredTerm
-                if (summary == null && selectedTerm == restoredTerm) summary = restoredSummary
+                if (summary == null && selectedTerm == restoredTerm) summary = memoryTermCache[restoredTerm]
             }
         }
     }
@@ -113,7 +113,8 @@ internal class ExamSectionState(
         selectedTerm = term
         manuallySelected = true
         autoUpdated = false
-        val cached = ExamCache.loadTerm(activity, term)
+        val cached = memoryTermCache[term]
+            ?: ExamCache.loadTerm(activity, term)?.also { memoryTermCache[term] = it }
         if (cached != null) {
             // 有缓存：立即复用上次结果，后台悄悄检查变化
             summary = cached
@@ -149,12 +150,25 @@ internal class ExamSectionState(
         return scoreCookieHeader()
     }
 
+    private fun defaultExamClient(
+        accountUsername: String,
+        accountPassword: String,
+        cookie: String,
+        mayRelogin: () -> Boolean,
+    ): XmuExamClient = XmuExamClient(
+        cookie,
+        accountUsername,
+        accountPassword,
+        mayRelogin = mayRelogin,
+        initialAppOpened = cookie.isNotBlank() && cookie == lastExamAppOpenedCookie,
+    )
+
     /** 四条刷新链路共用的客户端构造（B2 收敛）：教务会话取用 + 续登门绑定会话纪元。 */
     private fun newExamClient(
         session: SessionRequest,
         accountUsername: String,
         accountPassword: String,
-    ): XmuExamClient = createExamClient(
+    ): XmuExamClient = (createExamClient ?: ::defaultExamClient)(
         accountUsername,
         accountPassword,
         ensureAcademicSession(),
@@ -188,11 +202,12 @@ internal class ExamSectionState(
                 // 会话过期时客户端内部走与课表/成绩同构的安全续登（进程级单飞门，不并发打登录）。
                 val client = newExamClient(session, accountUsername, accountPassword)
                 val fetched = client.fetchTermExams(term)
+                    ?: XmuTermExamSummary(term, term, emptyList(), emptyList())
                 if (sessionEpoch.isCurrent(session)) {
                     // 磁盘落盘放在 IO 线程执行，避免在主线程 onResult 中同步写盘
                     ExamCache.saveTerm(
                         activity,
-                        fetched ?: XmuTermExamSummary(term, term, emptyList(), emptyList()),
+                        fetched,
                         isCurrent = { sessionEpoch.isCurrent(session) },
                     )
                 }
@@ -201,22 +216,15 @@ internal class ExamSectionState(
             onResult = { result ->
                 result.onSuccess { (fetched, updatedCookie) ->
                     setScoreCookieHeader(updatedCookie)
+                    lastExamAppOpenedCookie = updatedCookie
                     refreshError = ""
-                    if (fetched != null) {
-                        // 仅当仍为当前选中学期才更新显示（防止在途请求覆盖用户新切的学期）
-                        if (term == selectedTerm) {
-                            summary = fetched
-                            autoUpdated = false
-                        }
-                        // 数据更新后重排提醒（聚合所有缓存学期）
-                        rescheduleReminders()
-                    } else if (term == selectedTerm) {
-                        // 该学期两接口都空（无考试也无已选课未安排）：显示空状态，
-                        // 不设错误文案（"暂无数据"不是刷新失败）。
-                        val empty = XmuTermExamSummary(term, term, emptyList(), emptyList())
-                        summary = empty
-                        rescheduleReminders()
+                    // 成功的空响应同样替换内存缓存，切回该学期不能复活旧考试。
+                    memoryTermCache[term] = fetched
+                    if (term == selectedTerm) {
+                        summary = fetched
+                        autoUpdated = false
                     }
+                    rescheduleReminders()
                 }
                 result.onFailure { error ->
                     refreshError = refreshFailureMessage(error)
@@ -274,7 +282,11 @@ internal class ExamSectionState(
                 result.summaries.forEach { (_, s) -> ExamCache.saveTerm(activity, s, isCurrent) }
                 withContext(Dispatchers.Main) {
                     if (!sessionEpoch.accepts(session, cookieHeader(), loggedIn())) return@withContext
-                    probe.getOrNull()?.second?.let(setScoreCookieHeader)
+                    probe.getOrNull()?.second?.let { updatedCookie ->
+                        setScoreCookieHeader(updatedCookie)
+                        lastExamAppOpenedCookie = updatedCookie
+                    }
+                    result.summaries.forEach { (termCode, s) -> memoryTermCache[termCode] = s }
                     validTerms = terms
                     ExamCache.saveTerms(activity, terms)
                     if (target != null) {
@@ -312,40 +324,27 @@ internal class ExamSectionState(
         scope.launchGatedRequest(requestGate, gateKey) {
             val outcome = runCatching {
                 val client = newExamClient(session, accountUsername, accountPassword)
-                val summary = client.fetchTermExams(term)
-                summary to client.currentCookie()
+                val latest = client.fetchTermExams(term)
+                    ?: XmuTermExamSummary(term, term, emptyList(), emptyList())
+                ExamCache.saveTerm(activity, latest) { sessionEpoch.isCurrent(session) }
+                latest to client.currentCookie()
             }
             withContext(Dispatchers.Main) {
                 if (!sessionEpoch.accepts(session, cookieHeader(), loggedIn())) return@withContext
-                outcome.getOrNull()?.second?.let(setScoreCookieHeader)
-                // 用户已切走：结果仅落缓存，不改显示
-                if (term != selectedTerm) {
-                    outcome.getOrNull()?.first?.let { ExamCache.saveTerm(activity, it) }
-                    return@withContext
+                outcome.getOrNull()?.second?.let { updatedCookie ->
+                    setScoreCookieHeader(updatedCookie)
+                    lastExamAppOpenedCookie = updatedCookie
                 }
-                val latest = outcome.getOrNull()?.first
-                if (latest == null && outcome.exceptionOrNull() != null) {
-                    // 请求失败时保留现有显示与缓存，不把接口异常当成教务清空学期。
-                    return@withContext
-                }
-                if (latest == null) {
-                    // 成功返回空学期：更新空态，并撤销已删除考试的提醒。
-                    if (cached.exams.isNotEmpty() || cached.unarranged.isNotEmpty()) {
-                        val empty = XmuTermExamSummary(term, term, emptyList(), emptyList())
-                        summary = empty
-                        ExamCache.saveTerm(activity, empty)
-                        autoUpdated = true
-                        rescheduleReminders()
-                    }
-                    return@withContext
-                }
+                // 失败保留旧数据；成功空响应已归一为一个空学期。
+                val latest = outcome.getOrNull()?.first ?: return@withContext
+                memoryTermCache[term] = latest
                 val changed = examsChanged(cached, latest)
-                if (changed) {
+                if (changed && term == selectedTerm) {
                     summary = latest
-                    ExamCache.saveTerm(activity, latest)
                     autoUpdated = true
-                    rescheduleReminders()
                 }
+                // 切走的学期也可能被教务清空，照样撤销其旧提醒。
+                if (changed) rescheduleReminders()
             }
         }
     }
@@ -397,7 +396,13 @@ internal class ExamSectionState(
                         terms.firstOrNull()
                     }
                     // 目标为最近学期且 probe 已拉取时直接复用，不再重复请求（提速）
-                    val fetched = summaries[target] ?: target?.let { client.fetchTermExams(it) }
+                    val fetched = target?.let {
+                        summaries[it] ?: client.fetchTermExams(it)
+                        ?: XmuTermExamSummary(it, it, emptyList(), emptyList())
+                    }
+                    if (fetched != null && fetched.termCode !in summaries) {
+                        ExamCache.saveTerm(activity, fetched) { sessionEpoch.isCurrent(session) }
+                    }
                     SilentRefreshResult(terms, target, fetched, summaries) to client.currentCookie()
                 }
                 withContext(Dispatchers.Main) {
@@ -405,7 +410,10 @@ internal class ExamSectionState(
                         if (!sessionEpoch.accepts(session, cookieHeader(), loggedIn())) return@withContext
                         result.onSuccess { (refreshed, updatedCookie) ->
                             setScoreCookieHeader(updatedCookie)
-                            val (terms, target, latest, _) = refreshed
+                            lastExamAppOpenedCookie = updatedCookie
+                            val (terms, target, latest, summaries) = refreshed
+                            summaries.forEach { (termCode, s) -> memoryTermCache[termCode] = s }
+                            latest?.let { if (target != null) memoryTermCache[target] = it }
                             refreshError = ""
                             validTerms = terms
                             ExamCache.saveTerms(activity, terms)
@@ -417,35 +425,21 @@ internal class ExamSectionState(
                             }
                             if (desired != null && desired != selectedTerm) {
                                 selectedTerm = desired
-                                summary = ExamCache.loadTerm(activity, desired)
+                                summary = memoryTermCache[desired] ?: ExamCache.loadTerm(activity, desired)
                                 autoUpdated = false
                             }
                             // 用户已切走：结果仅落缓存（后台已存），不改显示与横幅
-                            if (target == null || target != selectedTerm) {
+                            if (target == null || latest == null || target != selectedTerm) {
                                 return@onSuccess
                             }
                             val shown = summary
                             if (shown == null || shown.termCode != target) {
                                 // 该学期没有可复用的上次结果：直接显示最新数据（首次查看）
                                 summary = latest
-                                latest?.let { ExamCache.saveTerm(activity, it) }
                                 autoUpdated = false
-                            } else if (latest == null) {
-                                // 学期数据非空→变空（考试/未安排被教务清空）：视为变化，显示空态；
-                                // 落空缓存 + 重排提醒（清掉已删考试的旧闹钟，避免残留误触发）
-                                if (shown.exams.isNotEmpty() || shown.unarranged.isNotEmpty()) {
-                                    val empty = XmuTermExamSummary(target, target, emptyList(), emptyList())
-                                    summary = empty
-                                    ExamCache.saveTerm(activity, empty)
-                                    autoUpdated = true
-                                    rescheduleReminders()
-                                } else {
-                                    autoUpdated = false
-                                }
                             } else if (examsChanged(shown, latest)) {
                                 // 悄悄检查发现变化：更新数据 + 提示 + 重排提醒
                                 summary = latest
-                                ExamCache.saveTerm(activity, latest)
                                 autoUpdated = true
                                 rescheduleReminders()
                             } else {
@@ -488,6 +482,8 @@ internal class ExamSectionState(
      *  考试数据不含个人信息，但跟随账号会话，换号时也必须清（防串号串提醒）。 */
     fun clearAll() {
         stateGeneration++
+        memoryTermCache.clear()
+        lastExamAppOpenedCookie = ""
         summary = null
         validTerms = emptyList()
         selectedTerm = ""

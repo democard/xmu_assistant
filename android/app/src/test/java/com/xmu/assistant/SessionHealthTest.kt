@@ -93,6 +93,27 @@ class SessionHealthTest {
         assertTrue(transport.requests.isEmpty())
     }
 
+    @Test
+    fun `checkWithRollcalls returns parsed events and marks session freshness until expired`() {
+        MainSessionFreshness.clear()
+        val cookie = "session=fresh-probe"
+        val transport = responseTransport(
+            200,
+            body = """{"rollcalls":[{"rollcall_id":"r1","course_title":"高数","status":"unsigned"}]}""",
+        )
+
+        val result = SessionHealthProbe(transport).checkWithRollcalls(cookie)
+
+        assertEquals(SessionHealth.VALID, result.health)
+        assertEquals("r1", result.rollcallEvents?.single()?.id)
+        assertTrue(MainSessionFreshness.isRecentlyVerified(cookie))
+
+        val expired = SessionHealthProbe(responseTransport(401)).checkWithRollcalls(cookie)
+        assertEquals(SessionHealth.EXPIRED, expired.health)
+        org.junit.Assert.assertFalse(MainSessionFreshness.isRecentlyVerified(cookie))
+        MainSessionFreshness.clear()
+    }
+
     private fun responseTransport(
         code: Int,
         location: String? = null,
