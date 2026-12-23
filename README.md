@@ -13,9 +13,9 @@
 
 课程、课件、课表、成绩、考试、课堂监听提醒与畅课直达，集中在一个轻量客户端中。
 
-**Android v1.9.7（versionCode 55） · Windows 历史归档 v1.8.6**
+**Android v1.9.8（versionCode 56） · Windows 历史归档 v1.8.6**
 
-[下载 Android 安装包（v1.9.7）](https://github.com/democard/xmu_assistant/releases/download/v1.9.7/xmu-assistant-release.apk) · [发布说明](https://github.com/democard/xmu_assistant/releases/tag/v1.9.7)
+[下载 Android 安装包（v1.9.8）](https://github.com/democard/xmu_assistant/releases/download/v1.9.8/xmu-assistant-release.apk) · [发布说明](https://github.com/democard/xmu_assistant/releases/tag/v1.9.8)
 
 </div>
 
@@ -34,11 +34,11 @@
 
 | 平台 | 状态 / 版本 | 文件与运行要求 |
 | --- | --- | --- |
-| Android | 1.9.7（versionCode 55） | [xmu-assistant-release.apk](https://github.com/democard/xmu_assistant/releases/download/v1.9.7/xmu-assistant-release.apk)，Android 8.0 及以上，覆盖安装保留本地账号与缓存 |
+| Android | 1.9.8（versionCode 56） | [xmu-assistant-release.apk](https://github.com/democard/xmu_assistant/releases/download/v1.9.8/xmu-assistant-release.apk)，Android 8.0 及以上，覆盖安装保留本地账号与缓存 |
 | Windows（已废弃） | 历史归档 1.8.6 | 不再维护或推荐，历史发布文件见 [v1.8.6 Releases](https://github.com/democard/xmu_assistant/releases/tag/v1.8.6) |
 | 对应源码 | 仓库 `main` 分支 | 通过 GitHub 源码构建最新版本 |
 
-本版发布文件校验值见 [v1.9.7 SHA256SUMS.txt](https://github.com/democard/xmu_assistant/releases/download/v1.9.7/SHA256SUMS.txt)。在下载目录打开 PowerShell，可用以下命令计算 SHA-256，与对应版本校验文件中的同名条目核对：
+本版发布文件校验值见 [v1.9.8 SHA256SUMS.txt](https://github.com/democard/xmu_assistant/releases/download/v1.9.8/SHA256SUMS.txt)。在下载目录打开 PowerShell，可用以下命令计算 SHA-256，与对应版本校验文件中的同名条目核对：
 
 ```powershell
 Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
@@ -87,6 +87,13 @@ Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
 考试页按学期展示安排，可设置考前提醒。课表、成绩和考试的缓存用于离线查看，最新安排仍应以学校系统为准。更多入口与构建说明见 [Android 文档](android/README.md)。
 
 ## 本版更新
+
+### 1.9.8 · 课表后台自动识别当前学期
+
+- 后台拉取课表与桌面小卡片同步改为按当前日期自动识别正在进行的学期，修复教务系统在期末提前开放下学期空课表时抢切到下学期、覆盖旧学期课表的问题。
+- 寒暑假新学期尚未排课或未选修夏季短学期返回空课表时，自动按优先级回退到有课表的备选学期；同步支持未来学年及表外学期的日期窗口估算与标签展示。
+
+[1.9.8 发布说明](documentation/releases/v1.9.8.md)
 
 ### 1.9.7 · 扫码相机、畅课网页与缓存修复
 

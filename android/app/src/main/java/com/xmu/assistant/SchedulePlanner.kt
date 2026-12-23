@@ -185,12 +185,56 @@ private val XMU_CALENDARS: Map<String, XmuAcademicCalendar> = buildMap {
     put("20262", XmuAcademicCalendar("20262", "2026—2027学年", "第二学期", LocalDate.of(2027, 2, 15), LocalDate.of(2027, 6, 12), 17))
 }
 
+/** 学期代码：4 位学年 + 1 位学期（1=秋季，2=春季，3=夏季/短学期）。 */
+internal val XMU_TERM_CODE_PATTERN = Regex("""^(\d{4})([123])$""")
+
 /**
  * 已知学期直接查官方校历表；未知学期返回 null，由调用方反推兜底
  * （通过 getZcxx 的当前周次 + 当天日期推算开学日）。
  */
 fun xmuAcademicCalendarForTerm(termCode: String): XmuAcademicCalendar? =
     XMU_CALENDARS[termCode]
+
+/**
+ * 返回学期的起止日期范围（闭区间），供后台自动识别「当前学期」使用：
+ * - 官方校历表内学期：直接取官方起止日；
+ * - 表外学期（夏季短学期 `...3` 或未来学年）：按厦大校历规律估算，并与已知学期严格不重叠。
+ */
+internal fun xmuTermDateWindow(termCode: String): ClosedRange<LocalDate>? {
+    xmuAcademicCalendarForTerm(termCode)?.let { return it.startDate..it.endDate }
+    val match = XMU_TERM_CODE_PATTERN.matchEntire(termCode) ?: return null
+    val year = match.groupValues[1].toInt()
+    return when (match.groupValues[2]) {
+        // 秋季第一学期：官方校历开学 9/1-9/11，结课 1/9-1/13
+        "1" -> LocalDate.of(year, 9, 1)..LocalDate.of(year + 1, 1, 14)
+        // 春季第二学期：官方校历开学 2/15-3/2，结课 6/12-6/27
+        "2" -> LocalDate.of(year + 1, 2, 15)..LocalDate.of(year + 1, 6, 25)
+        // 夏季短学期（第三学期）：紧接春季学期结课后约 5 周，且早于下一学年秋季开学
+        "3" -> {
+            val springEnd = xmuAcademicCalendarForTerm("${year}2")?.endDate
+            val start = springEnd?.plusDays(1) ?: LocalDate.of(year + 1, 6, 26)
+            val defaultEnd = springEnd?.plusWeeks(5) ?: LocalDate.of(year + 1, 7, 31)
+            val nextFallStart = xmuAcademicCalendarForTerm("${year + 1}1")?.startDate
+                ?: LocalDate.of(year + 1, 9, 1)
+            val end = minOf(defaultEnd, nextFallStart.minusDays(1))
+            start..end
+        }
+        else -> null
+    }
+}
+
+/** 格式化合法学期代码为展示标签（已知学期优先取官方校历，表外学期按代码拼装）。 */
+fun xmuTermDisplayLabel(termCode: String): String? {
+    xmuAcademicCalendarForTerm(termCode)?.let { return it.displayLabel }
+    val match = XMU_TERM_CODE_PATTERN.matchEntire(termCode) ?: return null
+    val year = match.groupValues[1].toInt()
+    val semesterLabel = when (match.groupValues[2]) {
+        "2" -> "第二学期"
+        "3" -> "夏季学期"
+        else -> "第一学期"
+    }
+    return "$year—${year + 1}学年 $semesterLabel"
+}
 
 /**
  * 从系统返回的「当前周次」+ 当天日期反推学期日历（未知学期的兜底方案）。

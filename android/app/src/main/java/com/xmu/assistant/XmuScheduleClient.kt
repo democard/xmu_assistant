@@ -1,7 +1,8 @@
 package com.xmu.assistant
 
 import java.io.IOException
-import java.util.Locale
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 internal class ScheduleSessionExpiredException : IllegalStateException("教务登录已过期")
 
@@ -40,9 +41,42 @@ internal class XmuScheduleClient(
         val currentWeek: Int?,
     )
 
-    fun fetchCurrentSchedule(studentNumber: String): ScheduleFetchResult {
-        val termCode = selectXmuCurrentTermCode(fetchTermCodes())
-            ?: throw ScheduleTermUnavailableException()
+    fun fetchCurrentSchedule(
+        studentNumber: String,
+        today: LocalDate = LocalDate.now(),
+    ): ScheduleFetchResult {
+        val candidates = rankXmuScheduleTermCandidates(fetchTermCodes(), today)
+        if (candidates.isEmpty()) throw ScheduleTermUnavailableException()
+
+        val primary = fetchTermSchedule(candidates.first(), studentNumber)
+        if (primary.entries.isNotEmpty() || candidates.size == 1) {
+            return primary
+        }
+
+        // 主候选学期返回空课表（常见于教务提前开放下学期但尚未排课，或学生未选夏季短学期）：
+        // 按优先级回退探测有限个后备学期（上限控请求数，防风控），命中非空课表即采信；
+        // 全部为空时保留主候选学期。
+        for (fallbackTermCode in candidates.drop(1).take(MAX_EMPTY_TERM_FALLBACKS)) {
+            val fallback = try {
+                fetchTermSchedule(fallbackTermCode, studentNumber)
+            } catch (error: ScheduleSessionExpiredException) {
+                throw error
+            } catch (error: AcademicLoginBlockedException) {
+                throw error
+            } catch (error: ScheduleNetworkException) {
+                throw error
+            } catch (_: Throwable) {
+                // 单个备选学期的非会话/非网络格式异常不阻断继续回退
+                continue
+            }
+            if (fallback.entries.isNotEmpty()) {
+                return fallback
+            }
+        }
+        return primary
+    }
+
+    private fun fetchTermSchedule(termCode: String, studentNumber: String): ScheduleFetchResult {
         // 已知学期（官方校历表内）不需要当前周次反推，省掉一次网络请求（刷新更快）；
         // 只有未知学期才需要 getZcxx 作为反推锚点，且课表与周次互不依赖，可并行拉取。
         val needCurrentWeek = xmuAcademicCalendarForTerm(termCode) == null
@@ -184,26 +218,68 @@ internal class XmuScheduleClient(
     }
 }
 
-/** 学期代码：4 位学年 + 1 位学期（1=秋季，2=春季，3=夏季/短学期）。 */
-private val TERM_CODE_PATTERN = Regex("""^(\d{4})([123])$""")
+/** 主候选学期为空时最多继续回退探测的备选学期数（覆盖「短学期空 → 下学期空 → 上学期」三跳，同时控请求数）。 */
+private const val MAX_EMPTY_TERM_FALLBACKS = 2
+
+/** 假期预览下一学期的最大提前天数：覆盖寒暑假（最长约 85 天），把跨两学期及以上的远期预置学期挡在后面。 */
+private const val NEAR_UPCOMING_TERM_MAX_DAYS = 90L
 
 /**
- * 选择当前学期：取「学年学期码」数值最大的学期（最新学期优先）。
- * 1/2/3 都参与排序（3=夏季学期，20263 > 20262，暑假时优先展示短学期课表）。
- * 同一代码出现多次时取靠前的（接口顺序），保证稳定。
- * 非法条目直接过滤（此前只是排序权重最低，接口异常全返垃圾值时会把垃圾码当学期发请求）。
+ * 按当前日期自动为教务返回的学期列表排出候选优先级（高→低）：
+ * 1. **当前进行中（DURING）**：今天落在学期起止范围内（优先最新），避免新学期提前开放时抢走仍在进行的旧学期；
+ * 2. **即将开学（NEAR_UPCOMING，90 天内）**：寒暑假期间优先预览距离今天最近的下一学期（按时间升序，防跳到更远学期）；
+ * 3. **最近已结束（RECENT_PAST）**：按时间降序（最近刚结束的学期在前），供新学期空课表时自动回退；
+ * 4. **远期预置（FAR_FUTURE，90 天外）**：按时间升序兜底。
+ *
+ * 非法学期代码直接过滤；重复代码按首次出现去重。
  */
-internal fun selectXmuCurrentTermCode(termCodes: List<String>): String? =
-    termCodes
-        .mapIndexed { index, code -> index to code }
-        .filter { (_, code) -> TERM_CODE_PATTERN.matches(code) }
-        .maxWithOrNull(
-            compareBy<Pair<Int, String>> { (_, code) ->
-                val match = TERM_CODE_PATTERN.matchEntire(code)!!
-                match.groupValues[1].toInt() * 10 + match.groupValues[2].toInt()
-            }.thenBy { (index, _) -> -index },
+internal fun rankXmuScheduleTermCandidates(
+    termCodes: List<String>,
+    today: LocalDate = LocalDate.now(),
+): List<String> {
+    data class RankedTerm(
+        val code: String,
+        val tier: Int,
+        val sortKey: Int,
+        val index: Int,
+    )
+
+    val seen = HashSet<String>()
+    return termCodes
+        .mapIndexedNotNull { index, raw ->
+            val match = XMU_TERM_CODE_PATTERN.matchEntire(raw) ?: return@mapIndexedNotNull null
+            if (!seen.add(raw)) return@mapIndexedNotNull null
+            val window = xmuTermDateWindow(raw) ?: return@mapIndexedNotNull null
+            val numeric = match.groupValues[1].toInt() * 10 + match.groupValues[2].toInt()
+            val (tier, sortKey) = when {
+                !today.isBefore(window.start) && !today.isAfter(window.endInclusive) ->
+                    0 to -numeric // 进行中：最新优先
+                today.isBefore(window.start) &&
+                    ChronoUnit.DAYS.between(today, window.start) <= NEAR_UPCOMING_TERM_MAX_DAYS ->
+                    1 to numeric // 即将开学（90 天内）：距离今天最近的优先
+                today.isAfter(window.endInclusive) ->
+                    2 to -numeric // 已结束：最近结束的优先
+                else ->
+                    3 to numeric // 远期未来学期：最近的优先
+            }
+            RankedTerm(code = raw, tier = tier, sortKey = sortKey, index = index)
+        }
+        .sortedWith(
+            compareBy<RankedTerm> { it.tier }
+                .thenBy { it.sortKey }
+                .thenBy { it.index },
         )
-        ?.second
+        .map { it.code }
+}
+
+/**
+ * 自动识别当前学期：优先返回今天正在进行的学期；假期中优先返回即将开学的最近学期；
+ * 仅有历史学期时返回最近结束的学期。非法条目直接过滤。
+ */
+internal fun selectXmuCurrentTermCode(
+    termCodes: List<String>,
+    today: LocalDate = LocalDate.now(),
+): String? = rankXmuScheduleTermCandidates(termCodes, today).firstOrNull()
 
 /**
  * 解析 getZcxx.do 响应的当前周次。教学周内返回 1..25（覆盖 19 周长学期）；

@@ -511,7 +511,10 @@ fun SchedulePage(
             onCourseSelected = ::selectCourseAndReveal,
         )
         Text(
-            listOfNotNull(calendar?.displayLabel, updatedAtMillis.takeIf { it > 0 }?.let(::formatMonitorTime)).joinToString(" · "),
+            listOfNotNull(
+                calendar?.displayLabel ?: xmuTermDisplayLabel(termCode),
+                updatedAtMillis.takeIf { it > 0 }?.let(::formatMonitorTime),
+            ).joinToString(" · "),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelSmall,
         )

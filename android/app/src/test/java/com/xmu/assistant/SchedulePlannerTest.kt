@@ -445,4 +445,34 @@ class SchedulePlannerTest {
         assertEquals(7, xmuWeekdayFrom(LocalDate.of(2026, 3, 1)))   // 周日
         assertEquals(listOf("一", "二", "三", "四", "五", "六", "日"), (1..7).map { xmuWeekdayShort(it) })
     }
+
+    @Test
+    fun `term date windows use official calendars and non-overlapping fallback estimates`() {
+        // 官方校历直接复用精确起止日
+        val official = xmuTermDateWindow("20261")
+        assertEquals(LocalDate.of(2026, 9, 7), official?.start)
+        assertEquals(LocalDate.of(2027, 1, 9), official?.endInclusive)
+
+        // 夏季短学期紧接同学年春季结课日，不与春季或下一学年秋季重叠
+        val spring2025 = xmuTermDateWindow("20252")!!
+        val summer2025 = xmuTermDateWindow("20253")!!
+        val fall2026 = xmuTermDateWindow("20261")!!
+        assertTrue(summer2025.start.isAfter(spring2025.endInclusive))
+        assertTrue(summer2025.endInclusive.isBefore(fall2026.start))
+
+        // 表外未来学年相邻学期严格不重叠
+        val orderedTerms = listOf("20271", "20272", "20273", "20281")
+        orderedTerms.zipWithNext().forEach { (prev, next) ->
+            val prevWindow = xmuTermDateWindow(prev)!!
+            val nextWindow = xmuTermDateWindow(next)!!
+            assertTrue("$prev should end before $next starts", prevWindow.endInclusive.isBefore(nextWindow.start))
+        }
+        assertNull(xmuTermDateWindow("invalid"))
+
+        // 展示标签：已知学期与表外学期均可格式化
+        assertEquals("2026—2027学年 第一学期", xmuTermDisplayLabel("20261"))
+        assertEquals("2025—2026学年 夏季学期", xmuTermDisplayLabel("20253"))
+        assertEquals("2028—2029学年 第二学期", xmuTermDisplayLabel("20282"))
+        assertNull(xmuTermDisplayLabel("bad"))
+    }
 }
