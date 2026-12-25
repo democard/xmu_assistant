@@ -43,6 +43,8 @@ package com.xmu.assistant
  *    键：active_plan；取消/重排时替换，使已排队的旧广播失效。登出后保留失效标识。
  *
  * 7. xmu_schedule_overrides 【明文】持久课表本地调整，按学期/课程/原时段匹配；登出保留。
+ * 8. radar_locations 【明文】RadarLocationStore：用户配置的自动雷达签到候选经纬度
+ *    （键：items_json；不含账号凭据，登出保留，由用户在策略页自行增删）。
  *
  * ── 登出清理链对照（clearLoggedOutUi，MainActivity；2026-08-29 与实现逐行核对）─
  * 登出时实际清理：会话键（cookie_header/score_cookie_header/score_records_json/
@@ -68,5 +70,6 @@ internal object PrefStores {
         "rollcall_seen",
         "exam_reminder",
         "xmu_schedule_overrides",
+        "radar_locations",
     )
 }

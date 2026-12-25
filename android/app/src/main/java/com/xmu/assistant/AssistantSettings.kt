@@ -161,6 +161,7 @@ class AssistantSettings private constructor(
             ?: WAIT_BEFORE_ANSWER_NONE,
         waitBeforeAnswerCount = prefs.getInt("wait_before_answer_count", 5).coerceAtLeast(1),
         waitBeforeAnswerPercent = prefs.getInt("wait_before_answer_percent", 15).coerceIn(1, 100),
+        disableMonitorRetry = prefs.getBoolean("disable_monitor_retry", false),
     )
 
     fun saveRollcall(settings: RollcallSettings) {
@@ -176,6 +177,7 @@ class AssistantSettings private constructor(
             )
             .putInt("wait_before_answer_count", settings.waitBeforeAnswerCount.coerceAtLeast(1))
             .putInt("wait_before_answer_percent", settings.waitBeforeAnswerPercent.coerceIn(1, 100))
+            .putBoolean("disable_monitor_retry", settings.disableMonitorRetry)
             .apply()
     }
 

@@ -23,6 +23,7 @@ class RollcallSettingsPersistenceTest {
             waitBeforeAnswerMode = WAIT_BEFORE_ANSWER_PERCENT,
             waitBeforeAnswerCount = 7,
             waitBeforeAnswerPercent = 23,
+            disableMonitorRetry = true,
         )
         store.saveRollcall(expected)
         assertEquals(expected, AssistantSettings.forTest(context, prefs).rollcall())

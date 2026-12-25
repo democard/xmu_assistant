@@ -199,12 +199,6 @@ internal fun StrategyPreviewPage(
     onOpenExamAlarmSettings: () -> Unit,
     onOpenFullScreenSettings: () -> Unit,
 ) {
-    var interval by rememberSyncedText(current.pollIntervalSeconds.toString())
-
-    val intervalInvalid = !pollIntervalSecondsValid(interval)
-    val saveEnabled = !intervalInvalid
-    val hasUnsavedRollcallChanges = interval != current.pollIntervalSeconds.toString()
-
     var reminderEnabled by rememberSyncedBoolean(examReminder.enabled)
     var reminderMinutes by rememberSyncedText(examReminder.advanceMinutes.toString())
     var fullScreen by rememberSyncedBoolean(examReminder.fullScreenEnabled)
@@ -236,37 +230,9 @@ internal fun StrategyPreviewPage(
     val calibrationMaxWeek = xmuAcademicCalendarForTerm(termCode)?.totalWeeks ?: 19
 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        PreviewSectionHeader("签到监控", if (hasUnsavedRollcallChanges) "有未保存修改" else "已保存")
+        PreviewSectionHeader("签到监控")
         PreviewCard {
-            Text(
-                "监控仅负责轮询签到状态并发送提醒；检测到新签到后请前往畅课完成签到。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                value = interval,
-                onValueChange = { interval = it.filter(Char::isDigit) },
-                label = { Text("默认轮询间隔（1-300 秒）") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                isError = intervalInvalid,
-                supportingText = { if (intervalInvalid) Text("请输入 1-300 的整数；留空默认 30 秒") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
-            Button(
-                onClick = {
-                    if (!saveEnabled) return@Button
-                    val next = current.copy(
-                        pollIntervalSeconds = (interval.toIntOrNull() ?: 30).coerceIn(1, 300),
-                        autoAnswerNumber = false,
-                        autoAnswerRadar = false,
-                    )
-                    settings.saveRollcall(next)
-                    onSaved(next)
-                },
-                enabled = saveEnabled,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("保存监控间隔") }
+            AutoSignInMonitorFields(settings = settings, current = current, onSaved = onSaved)
         }
         PreviewSectionHeader("考试提醒")
         PreviewCard {

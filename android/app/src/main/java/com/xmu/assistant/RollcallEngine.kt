@@ -80,7 +80,7 @@ class RollcallEngine internal constructor(
             MainSessionFreshness.clear()
             throw MainSessionExpiredException()
         }
-        if (response.code !in 200..299) error("网络失败：${response.code}")
+        if (response.code !in 200..299) throw RollcallHttpException(response.code)
         if (isKnownLoginForm(response.body)) {
             MainSessionFreshness.clear()
             throw MainSessionExpiredException()
@@ -108,7 +108,7 @@ class RollcallEngine internal constructor(
             throw MainSessionExpiredException()
         }
         if (response.code == 403) return null
-        if (response.code !in 200..299) error("网络失败：${response.code}")
+        if (response.code !in 200..299) throw RollcallHttpException(response.code)
         if (isKnownLoginForm(response.body)) throw MainSessionExpiredException()
         return JSONObject(response.body)
     }

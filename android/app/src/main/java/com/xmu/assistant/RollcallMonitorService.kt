@@ -16,13 +16,16 @@ import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.Condition
 import java.util.concurrent.locks.ReentrantLock
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 class RollcallMonitorService : Service() {
     @Volatile private var workerToken: Long? = null
+    private val skipWaitRequested = AtomicBoolean(false)
 
     // 第三方推送专用单线程执行器：签到事件可能短时集中到达，原先每个事件裸起
     // 一个 daemon 线程，线程数随事件数无界增长；推送发送本身慢（各自 15s 超时）
@@ -74,6 +77,11 @@ class RollcallMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_SKIP_WAIT) {
+            // 对应 alkali210 的 Ctrl+P：跳过当前等待立即尝试提交，不重启监控 worker
+            skipWaitRequested.set(true)
+            return START_STICKY
+        }
         val settings = AssistantSettings(this)
         if (!shouldStartMonitorWorker(settings.monitorDesired, settings.cookieHeader)) {
             monitorWorkerCoordinator.requestInvalidateCurrent()
@@ -111,18 +119,21 @@ class RollcallMonitorService : Service() {
         wakeLock: ReentrantLock? = null,
         wakeCondition: Condition? = null,
         wakeOnNetworkRestore: Boolean = false,
+        extraWakeCheck: () -> Boolean = { false },
     ) {
         val startGen = XmuNetworkObserver.currentGeneration()
         val deadline = SystemClock.elapsedRealtime() + totalMillis
         while (true) {
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0 || !isMonitorRunActive(token, settings)) return
+            if (extraWakeCheck()) return
             if (wakeOnNetworkRestore && XmuNetworkObserver.currentGeneration() != startGen) return
             try {
                 val slice = minOf(500L, remaining)
-                if (wakeOnNetworkRestore && wakeLock != null && wakeCondition != null) {
+                if (wakeLock != null && wakeCondition != null) {
                     wakeLock.withLock {
-                        if (XmuNetworkObserver.currentGeneration() != startGen || !isMonitorRunActive(token, settings)) return
+                        if (wakeOnNetworkRestore && XmuNetworkObserver.currentGeneration() != startGen) return
+                        if (!isMonitorRunActive(token, settings) || extraWakeCheck()) return
                         wakeCondition.await(slice, TimeUnit.MILLISECONDS)
                     }
                 } else {
@@ -156,32 +167,129 @@ class RollcallMonitorService : Service() {
         val completed = ArrayDeque(restoreRollcallIds(cookieSnapshot, COMPLETED_LIST_KEY, restoredLegacy))
         val completedSet = completed.toMutableSet()
         val answerAttempts = restoreAnswerAttempts(cookieSnapshot).toMap(linkedMapOf())
+        var sessionCookie = cookieSnapshot
+        var retryCount = 0
+        var lastSessionRefreshAttemptMono = 0L
+        var radarMissingNotified = false
+        skipWaitRequested.set(false)
+        val pushWakePending = AtomicBoolean(false)
+        val numberPush = NumberPushListener(
+            cookieProvider = { sessionCookie },
+            onWake = {
+                pushWakePending.set(true)
+                wakeLock.withLock { runCatching { wakeCondition.signalAll() } }
+            },
+        )
+        val radarStore = RadarLocationStore(this)
+
+        fun sleepForWaitSlice(millis: Long) {
+            val end = SystemClock.elapsedRealtime() + millis
+            while (SystemClock.elapsedRealtime() < end) {
+                if (!isMonitorRunActive(token, settings) || skipWaitRequested.get()) return
+                val slice = minOf(200L, (end - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+                try {
+                    Thread.sleep(slice)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            }
+        }
+
+        val autoSignInEngine = AutoSignInEngine(
+            cookieHeaderProvider = { sessionCookie },
+            push = numberPush,
+            locationsProvider = { radarStore.load() },
+            sleepMillis = ::sleepForWaitSlice,
+            isActive = { isMonitorRunActive(token, settings) && settings.cookieHeader == sessionCookie },
+            skipWait = { skipWaitRequested.getAndSet(false) },
+            onWaitUpdate = { attendance, target -> updateWaitingNotification(attendance, target) },
+            onRadarLocationsMissing = {
+                if (!radarMissingNotified) {
+                    radarMissingNotified = true
+                    notifyMonitorProblem("雷达自动签到未配置坐标，请到「更多 → 策略」添加雷达位置列表")
+                }
+            },
+        )
+
+        fun refreshSessionIfAllowed(): Boolean {
+            val nowMono = SystemClock.elapsedRealtime()
+            if (lastSessionRefreshAttemptMono != 0L &&
+                nowMono - lastSessionRefreshAttemptMono < AutoSignInRetryPolicy.PUSH_AUTH_REFRESH_COOLDOWN_MS
+            ) return false
+            val rs = settings.rollcall()
+            if (!rs.autoAnswerNumber && !rs.autoAnswerRadar) return false
+            if (settings.autoLoginPolicy != AutoLoginPolicy.ENABLED || !settings.widgetWorkerLoggedIn) return false
+            val username = settings.username
+            val password = settings.password
+            if (username.isBlank() || password.isBlank()) return false
+            lastSessionRefreshAttemptMono = nowMono
+            // 与前台手动登录/自动恢复共用进程级单飞门，避免并发 CAS 触发验证码风控
+            val loginToken = ProcessSessionRecovery.coordinator.tryStartAutoLogin() ?: return false
+            return try {
+                val result = TronclassLogin().login(username, password)
+                if (!isMonitorRunActive(token, settings) || settings.username != username || !settings.monitorDesired) {
+                    false
+                } else {
+                    sessionCookie = result.cookieHeader
+                    settings.cookieHeader = result.cookieHeader
+                    settings.saveTronclassWebSsoCookies(username, result.ssoCookiesByOrigin)
+                    TronclassWebSessionCache.update(username, result.ssoCookiesByOrigin)
+                    settings.markLoginSucceeded()
+                    numberPush.refreshSession()
+                    Log.i(TAG, "监控会话已自动续登，推送监听已使用新会话重连")
+                    true
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "监控自动续登失败（${error.javaClass.simpleName}），冷却 5 分钟后重试")
+                false
+            } finally {
+                ProcessSessionRecovery.coordinator.finishAutoLogin(loginToken)
+            }
+        }
+
         try {
+            runCatching { numberPush.start() }
             while (isMonitorRunActive(token, settings)) {
                 val rollcallSettings = settings.rollcall()
                 val intervalSeconds = rollcallSettings.pollIntervalSeconds.coerceIn(1, 300)
                 try {
+                    // 推送鉴权失效（401/3xx/命名空间 44）：冷却 5 分钟自动 CAS 续登并刷新推送会话
+                    if (numberPush.status().authRefreshRequired &&
+                        SystemClock.elapsedRealtime() - lastSessionRefreshAttemptMono >=
+                        AutoSignInRetryPolicy.PUSH_AUTH_REFRESH_COOLDOWN_MS
+                    ) {
+                        refreshSessionIfAllowed()
+                    }
                     val liveCookie = settings.cookieHeader
                     if (liveCookie.isBlank()) error("登录已过期，请重新登录")
-                    // 运行中换号/重登：seen 与新账号不匹配，退出循环，由重登流程重启监控
-                    if (liveCookie != cookieSnapshot) return
-                    val engine = RollcallEngine(liveCookie)
-                    // 同一轮详情 GET 同时供进度和本人状态使用。
-                    val allEvents = engine.pollWithDetails(settings.username)
+                    // 运行中外部换号/重登（非本 worker 自己刷新的会话）：退出循环交由重登流程重启
+                    if (liveCookie != sessionCookie) return
+                    val engine = RollcallEngine(sessionCookie)
+                    val rawEvents = engine.pollWithDetails(settings.username)
+                    // HTTP 轮询成功即重置网络退避计数（与 alkali210 monitor.py 一致）
+                    retryCount = 0
+                    // 已签/迟到/请假等终态写入墓碑，阻止推送重放触发迟到提交
+                    rawEvents.filter { isTerminalRollcallStatus(it.ownStatus ?: it.status) }
+                        .forEach { numberPush.discard(it.id, it.courseId.ifBlank { null }) }
+                    // 数字签名的码来自 Socket.IO 推送（不取自详情接口抓码），供外层门做非空预判
+                    val allEvents = if (rollcallSettings.autoAnswerNumber) {
+                        rawEvents.map { event ->
+                            if (event.type == "数字签到") {
+                                event.copy(numberCode = numberPush.getCode(event.id, event.courseId.ifBlank { null }).orEmpty())
+                            } else event
+                        }
+                    } else rawEvents
+                    pushStatusFlow.value = numberPush.status()
                     // 自适应轮询节奏（与桌面端 MonitorWorker 对齐）：存在进行中的签到
                     // （remainingSeconds > 0）时切密集轮询，空闲时段维持用户设定间隔。
-                    // 平均发现延迟从 interval/2 降到 ACTIVE_POLL_INTERVAL_SECONDS/2；
-                    // 密集期只覆盖课堂签到窗口，日均请求量几乎不变。
                     val activeRollcall = allEvents.any { (it.remainingSeconds ?: 0L) > 0 }
-                    // 已下线自动签到，仅保留签到监控与多渠道提醒
-                    val monitorOnlySettings = rollcallSettings.copy(
-                        autoAnswerNumber = false,
-                        autoAnswerRadar = false,
-                    )
+                    // 人数/比例门槛交给 AutoSignInEngine 内的 waitForClassmates 按 5 秒间隔、
+                    // 5 分钟超时阻塞轮询（含手动跳过），外层门只负责 autoAnswer 开关与去重/预算。
+                    val gateSettings = rollcallSettings.copy(waitBeforeAnswerMode = WAIT_BEFORE_ANSWER_NONE)
                     try {
                         processRollcallMonitorPoll(
                             events = allEvents,
-                            settings = monitorOnlySettings,
+                            settings = gateSettings,
                             notifiedIds = notifiedSet,
                             completedIds = completedSet,
                             answerAttempts = answerAttempts,
@@ -189,12 +297,21 @@ class RollcallMonitorService : Service() {
                                 monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired, action)
                             },
                             onNotify = { notifyRollcall(it) },
-                            onAnswer = { false },
+                            onAnswer = { event ->
+                                try {
+                                    autoSignInEngine.answer(event, rollcallSettings)
+                                } finally {
+                                    dismissWaitingNotification()
+                                }
+                            },
                             onSuccess = settings::recordMonitorSuccess,
                             settingsStillCurrent = {
-                                settings.cookieHeader == cookieSnapshot && settings.rollcall() == rollcallSettings
+                                settings.cookieHeader == sessionCookie && settings.rollcall() == rollcallSettings
                             },
                         )
+                    } catch (deferred: RollcallAnswerNotSubmittedException) {
+                        // 尚未拿到推送码 / 等待 5 分钟超时 / 用户停止：未发出写请求，不算监控异常
+                        Log.d(TAG, "本轮签到暂缓提交：${deferred.message}")
                     } finally {
                         while (answerAttempts.size > MAX_ANSWER_ATTEMPTS_TRACKED) {
                             answerAttempts.remove(answerAttempts.keys.first())
@@ -216,11 +333,18 @@ class RollcallMonitorService : Service() {
                     val waitSeconds =
                         if (activeRollcall) minOf(intervalSeconds, ACTIVE_POLL_INTERVAL_SECONDS)
                         else intervalSeconds
-                    awaitInterruptible(token, settings, waitSeconds * 1000L)
+                    awaitInterruptible(
+                        token,
+                        settings,
+                        waitSeconds * 1000L,
+                        wakeLock = wakeLock,
+                        wakeCondition = wakeCondition,
+                        extraWakeCheck = { pushWakePending.getAndSet(false) },
+                    )
                 } catch (error: MainSessionExpiredException) {
-                    // 会话过期是终态：不再每 5s 无限空转重试（否则后台永久弱扫描服务器且
-                    // 永不触发重登）。记录一次失败 + 通知一次后退出 worker，交由上层
-                    // 会话恢复/重登流程接管（Service 内不自行发起 CAS 登录）。
+                    // 自动签到开启且允许自动登录时先尝试 CAS 续登（受 5 分钟冷却与单飞锁保护），
+                    // 成功则立即用新 Cookie 重试；冷却期内仍过期才退出 worker 通知用户手动登录。
+                    if (refreshSessionIfAllowed()) continue
                     if (!isMonitorRunActive(token, settings)) return
                     if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
                             settings.recordMonitorFailure(friendlyMessage(error))
@@ -230,38 +354,76 @@ class RollcallMonitorService : Service() {
                             notifyMonitorProblem("登录已过期，请重新登录")
                         }
                     ) return
+                    monitorWorkerCoordinator.requestInvalidateCurrent()
+                    workerToken = null
                     return
                 } catch (error: Exception) {
                     if (!isMonitorRunActive(token, settings)) return
                     val message = friendlyMessage(error)
+                    val retryable = AutoSignInRetryPolicy.isRetryable(error)
+                    if (!rollcallSettings.disableMonitorRetry && retryable) {
+                        // alkali210 退避序列：5, 10, 20, 40, 60（封顶 60）秒，最多 10 次；
+                        // 重试前先重置上一轮缓存比对并在等待结束后立即重新拉取权威列表。
+                        if (retryCount >= AutoSignInRetryPolicy.RETRY_MAX_ATTEMPTS) {
+                            if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
+                                    settings.recordMonitorFailure(message)
+                                }
+                            ) return
+                            if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
+                                    notifyMonitorProblem("网络重试已达 ${AutoSignInRetryPolicy.RETRY_MAX_ATTEMPTS} 次上限：$message")
+                                }
+                            ) return
+                            monitorWorkerCoordinator.requestInvalidateCurrent()
+                            workerToken = null
+                            return
+                        }
+                        retryCount += 1
+                        val delaySeconds = AutoSignInRetryPolicy.delaySecondsForAttempt(retryCount)
+                        if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
+                                settings.recordMonitorFailure("网络波动，${delaySeconds} 秒后第 $retryCount/${AutoSignInRetryPolicy.RETRY_MAX_ATTEMPTS} 次重试：$message")
+                            }
+                        ) return
+                        if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
+                                updateForegroundNotification(intervalSeconds)
+                            }
+                        ) return
+                        if (settings.monitorConsecutiveFailures % ERROR_NOTIFY_THRESHOLD == 0) {
+                            if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
+                                    notifyMonitorProblem(message)
+                                }
+                            ) return
+                        }
+                        if (!isMonitorRunActive(token, settings)) return
+                        awaitInterruptible(
+                            token,
+                            settings,
+                            delaySeconds * 1000L,
+                            wakeLock = wakeLock,
+                            wakeCondition = wakeCondition,
+                            wakeOnNetworkRestore = true,
+                            extraWakeCheck = { pushWakePending.getAndSet(false) },
+                        )
+                        continue
+                    }
+                    // 不可重试错误或用户关闭自动重试：与 alkali210 一致停止监控并明确提醒
                     if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
                             settings.recordMonitorFailure(message)
                         }
                     ) return
                     if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
-                            updateForegroundNotification(intervalSeconds)
+                            notifyMonitorProblem(message)
                         }
                     ) return
-                    // 连续失败计数持久化：进程重启后可能已 ≥ 阈值，用 == 相等判断会
-                    // 永远不再通知；改为每累计满阈值次通知一次（3/6/9…），跨重启仍有效。
-                    if (settings.monitorConsecutiveFailures % ERROR_NOTIFY_THRESHOLD == 0) {
-                        if (!monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired) {
-                                notifyMonitorProblem(message)
-                            }
-                        ) return
-                    }
-                    if (!isMonitorRunActive(token, settings)) return
-                    awaitInterruptible(
-                        token,
-                        settings,
-                        5000L,
-                        wakeLock = wakeLock,
-                        wakeCondition = wakeCondition,
-                        wakeOnNetworkRestore = true,
-                    )
+                    monitorWorkerCoordinator.requestInvalidateCurrent()
+                    workerToken = null
+                    return
                 }
             }
         } finally {
+            runCatching { numberPush.close() }
+            pushStatusFlow.value = null
+            dismissWaitingNotification()
+            skipWaitRequested.set(false)
             unregisterNetworkListener()
             monitorWorkerCoordinator.complete(token)
             if (workerToken == token) workerToken = null
@@ -374,6 +536,38 @@ class RollcallMonitorService : Service() {
         }
     }
 
+    /** 等待同学签到期间的低优先级常驻通知，附「立即提交」动作（对应 alkali210 Ctrl+P）。 */
+    internal fun updateWaitingNotification(attendance: AttendanceCount?, target: Int?) {
+        if (!AssistantSettings(this).notifications().systemEnabled) return
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return
+        val skipPi = PendingIntent.getService(
+            this,
+            2105,
+            Intent(this, RollcallMonitorService::class.java).setAction(ACTION_SKIP_WAIT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val detail = when {
+            attendance != null && target != null -> "已签 ${attendance.signed}/${attendance.total} · 目标 $target 人"
+            target != null -> "已签人数暂不可用 · 目标 $target 人"
+            else -> "正在查询已签人数…"
+        }
+        val notification = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle("签到等待中（可跳过）")
+            .setContentText(detail)
+            .setStyle(Notification.BigTextStyle().bigText("$detail\n点击「立即提交」跳过等待，或等待 5 分钟自动返回监控"))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentIntent(mainPendingIntent())
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "立即提交", skipPi).build())
+            .build()
+        runCatching { manager.notify(WAITING_NOTIFICATION_ID, notification) }
+    }
+
+    internal fun dismissWaitingNotification() {
+        getSystemService(NotificationManager::class.java).cancel(WAITING_NOTIFICATION_ID)
+    }
+
     private fun updateForegroundNotification(intervalSeconds: Int) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(FOREGROUND_NOTIFICATION_ID, foregroundNotification(intervalSeconds))
@@ -408,6 +602,9 @@ class RollcallMonitorService : Service() {
 
     companion object {
         private val monitorWorkerCoordinator = MonitorWorkerCoordinator()
+        internal val pushStatusFlow = MutableStateFlow<NumberPushStatus?>(null)
+        private const val ACTION_SKIP_WAIT = "com.xmu.assistant.action.SKIP_ROLLCALL_WAIT"
+        private const val WAITING_NOTIFICATION_ID = 1003
 
         fun requestInvalidateActiveRun() {
             monitorWorkerCoordinator.requestInvalidateCurrent()

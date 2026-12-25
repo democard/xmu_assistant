@@ -704,10 +704,7 @@ fun StrategyPage(
     onOpenExamAlarmSettings: () -> Unit = {},
     onOpenFullScreenSettings: () -> Unit = {},
 ) {
-    var interval by rememberSaveable { mutableStateOf(current.pollIntervalSeconds.toString()) }
     var manualWeek by rememberSaveable(termCode) { mutableStateOf(settings.manualAcademicWeek(termCode)) }
-    val intervalInvalid = !pollIntervalSecondsValid(interval)
-    val hasUnsavedRollcallChanges = interval != current.pollIntervalSeconds.toString()
     val calibrationMaxWeek = xmuAcademicCalendarForTerm(termCode)?.totalWeeks ?: 19
     var reminderEnabled by rememberSaveable { mutableStateOf(examReminder.enabled) }
     var reminderMinutes by rememberSaveable { mutableStateOf(examReminder.advanceMinutes.toString()) }
@@ -723,45 +720,7 @@ fun StrategyPage(
         )
     }
     SectionCard("签到监控") {
-        Text(
-            "仅用于后台监测新签到并发送提醒；已下线自动签到，检测到新签到请前往畅课完成。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = interval,
-            onValueChange = { interval = it.filter(Char::isDigit) },
-            label = { Text("默认轮询间隔（1-300 秒）") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            isError = intervalInvalid,
-            supportingText = {
-                if (intervalInvalid) Text("请输入 1-300 的整数；留空将使用默认 30 秒")
-            },
-        )
-        Button(
-            onClick = {
-                if (intervalInvalid) return@Button
-                val saved = current.copy(
-                    pollIntervalSeconds = (interval.toIntOrNull() ?: 30).coerceIn(1, 300),
-                    autoAnswerNumber = false,
-                    autoAnswerRadar = false,
-                )
-                settings.saveRollcall(saved)
-                onSaved(saved)
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !intervalInvalid,
-        ) { Text("保存监控间隔") }
-        Text(
-            if (hasUnsavedRollcallChanges) {
-                "当前修改尚未保存；点击“保存监控间隔”后生效。"
-            } else {
-                "当前显示已保存设置。"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        AutoSignInMonitorFields(settings = settings, current = current, onSaved = onSaved)
     }
     SectionCard("考试提醒") {
         Text(

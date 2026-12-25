@@ -54,6 +54,8 @@ data class RollcallSettings(
     val waitBeforeAnswerMode: String = WAIT_BEFORE_ANSWER_NONE,
     val waitBeforeAnswerCount: Int = 5,
     val waitBeforeAnswerPercent: Int = 15,
+    /** true 时监控阶段网络错误直接停止本轮 worker，不进行退避重试（对应 disable_monitor_retry）。 */
+    val disableMonitorRetry: Boolean = false,
 )
 
 const val WAIT_BEFORE_ANSWER_NONE = "none"

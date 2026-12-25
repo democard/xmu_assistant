@@ -1,6 +1,7 @@
 package com.xmu.assistant
 
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -528,7 +529,7 @@ class MainActivitySourceContractTest {
     }
 
     @Test
-    fun `strategy page enforces monitor only settings without auto answer toggles`() {
+    fun `strategy pages share opt-in auto sign-in editor and persist user choices`() {
         val pages = pagesSource()
         val previewPages = sectionSource("PreviewPages.kt")
         val strategy = pages
@@ -540,10 +541,16 @@ class MainActivitySourceContractTest {
 
         assertTrue("strategy page was not found", strategy.isNotBlank())
         assertTrue("preview strategy page was not found", previewStrategy.isNotBlank())
-        assertTrue("strategy page must disable autoAnswerNumber on save", "autoAnswerNumber = false" in strategy)
-        assertTrue("strategy page must disable autoAnswerRadar on save", "autoAnswerRadar = false" in strategy)
-        assertTrue("preview strategy page must disable autoAnswerNumber on save", "autoAnswerNumber = false" in previewStrategy)
-        assertTrue("preview strategy page must disable autoAnswerRadar on save", "autoAnswerRadar = false" in previewStrategy)
+        assertTrue("strategy page must render shared editor", "AutoSignInMonitorFields(" in strategy)
+        assertTrue("preview strategy page must render shared editor", "AutoSignInMonitorFields(" in previewStrategy)
+
+        val editor = sectionSource("AutoSignInSettingsUi.kt")
+        assertTrue("editor must save user-chosen number toggle", "autoAnswerNumber = autoNumber" in editor)
+        assertTrue("editor must save user-chosen radar toggle", "autoAnswerRadar = autoRadar" in editor)
+        assertTrue("editor must persist settings", "settings.saveRollcall(saved)" in editor)
+        assertTrue("editor must persist radar locations", "RadarLocationStore(context).save(radarLocations)" in editor)
+        assertFalse("editor must not hardcode autoAnswerNumber to false on save", "autoAnswerNumber = false," in editor)
+        assertFalse("editor must not hardcode autoAnswerRadar to false on save", "autoAnswerRadar = false," in editor)
     }
 
     @Test

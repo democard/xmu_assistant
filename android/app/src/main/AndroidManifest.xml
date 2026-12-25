@@ -71,7 +71,7 @@
             <!-- specialUse 用途声明（API 34+ 平台要求随服务携带） -->
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="长时课堂签到监控：后台轮询 TronClass 签到事件并在出现签到时推送提醒，属于持续性校务数据读取，不适用 dataSync 的 6 小时超时" />
+                android:value="长时课堂签到监控：后台接收签到推送、轮询 TronClass 签到事件并按用户开启的自动签到设置处理签到与发送提醒，属于持续性校务数据同步，不适用 dataSync 的 6 小时超时" />
         </service>
 
         <!-- 快捷设置磁贴：一键开/关签到监控（TileService 需 API 24+，minSdk 26 满足）。
