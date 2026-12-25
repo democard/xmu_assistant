@@ -11,8 +11,8 @@ android {
         applicationId = "com.xmu.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 56
-        versionName = "1.9.8"
+        versionCode = 57
+        versionName = "1.9.9"
         buildConfigField("boolean", "NETWORK_METRICS", "false")
     }
 

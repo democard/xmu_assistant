@@ -346,7 +346,7 @@ fun SchedulePage(
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (hasOverride) {
-                                            PreviewBadge("已修改", PreviewBadgeTone.GREEN)
+                                            StatusBadge("已修改", BadgeTone.GREEN)
                                         }
                                     }
                                     Text(
@@ -522,7 +522,7 @@ fun SchedulePage(
 
     if (pinnedHeader) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            PreviewCard { ScheduleHeaderContent() }
+            AppCard { ScheduleHeaderContent() }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -530,13 +530,13 @@ fun SchedulePage(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SectionCard("课表", showTitle = false) {
+                AppCard {
                     ScheduleBodyContent()
                 }
             }
         }
     } else {
-        SectionCard("课表", showTitle = false) {
+        AppCard {
             ScheduleHeaderContent()
             ScheduleBodyContent()
         }
@@ -1077,7 +1077,7 @@ private fun ScheduleCourseDetails(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (hasLocalOverride) PreviewBadge("已修改", PreviewBadgeTone.GREEN)
+                    if (hasLocalOverride) StatusBadge("已修改", BadgeTone.GREEN)
                 }
                 Text(
                     "${weekdayName(group.weekday)} · 第${group.startSection}—${group.endSection}节 · ${formatXmuTime(group.startTime)}—${formatXmuTime(group.endTime)}",

@@ -399,6 +399,130 @@ class CoursewareTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"part-onepart-two")
 
 
+class SignedUrlFallbackTests(unittest.TestCase):
+    """下载权限兜底链：reference 直链被版权保护拒绝时退到预览变体 / for-ai 直链。"""
+
+    SIGNED_FILE = "https://storage.example.test/signed-file"
+
+    class JsonResponse:
+        def __init__(self, payload, status_code=200):
+            self.payload = payload
+            self.status_code = status_code
+            self.headers = {"Content-Type": "application/json"}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"{self.status_code} Error", response=self)
+
+        def json(self):
+            return self.payload
+
+    class ChainSession:
+        """按 URL 片段路由的假会话；记录请求顺序，未登记请求直接判失败。"""
+
+        def __init__(self, routes):
+            self.routes = routes
+            self.urls = []
+
+        def get(self, url, **kwargs):
+            self.urls.append(url)
+            for fragment, responder in self.routes.items():
+                if fragment in url:
+                    return responder() if callable(responder) else responder
+            raise AssertionError(f"Unexpected request: {url}")
+
+    def make_response(self):
+        return FakeResponse()
+
+    def test_signed_url_endpoints_order_and_dedup(self):
+        from xmu_rollcall.courseware import signed_url_endpoints
+
+        item = make_item()
+        self.assertEqual(
+            signed_url_endpoints(item),
+            (
+                "/api/uploads/reference/4/url",
+                "/api/uploads/reference/document/4/url?preview=true",
+                "/api/uploads/3/download-url-for-ai",
+            ),
+        )
+        # 只有 upload_id 时 for-ai 是唯一候选（原先只会存 .url 快捷方式）
+        self.assertEqual(
+            signed_url_endpoints(make_item(reference_id="")),
+            ("/api/uploads/3/download-url-for-ai",),
+        )
+        # 视频附件的预览变体带 video 段
+        self.assertIn(
+            "/api/uploads/reference/video/4/url?preview=true",
+            signed_url_endpoints(make_item(media_type="video")),
+        )
+
+    def test_download_falls_back_to_preview_variant_when_reference_forbidden(self):
+        cases = (
+            # (被拒片段, 成功片段)
+            ("/api/uploads/reference/4/url", "/api/uploads/reference/document/4/url?preview=true"),
+        )
+        for forbidden, working in cases:
+            with self.subTest(forbidden=forbidden):
+                session = self.ChainSession({
+                    working: self.JsonResponse({"status": "ready", "url": self.SIGNED_FILE}),
+                    forbidden: self.JsonResponse({"error": "forbidden"}, status_code=403),
+                    self.SIGNED_FILE: self.make_response(),
+                })
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    target = download_courseware(session, make_item(allow_download=False), temp_dir)
+                    self.assertEqual(target.read_bytes(), b"part-onepart-two")
+                self.assertTrue(session.urls[0].endswith(forbidden))
+                self.assertTrue(session.urls[1].endswith(working))
+                self.assertEqual(session.urls[2], self.SIGNED_FILE)
+
+    def test_download_falls_back_to_for_ai_when_reference_endpoints_forbidden(self):
+        session = self.ChainSession({
+            "/api/uploads/3/download-url-for-ai": self.JsonResponse({"url": self.SIGNED_FILE}),
+            "/api/uploads/reference/": self.JsonResponse({"error": "forbidden"}, status_code=403),
+            self.SIGNED_FILE: self.make_response(),
+        })
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = download_courseware(session, make_item(allow_download=False), temp_dir)
+            self.assertEqual(target.read_bytes(), b"part-onepart-two")
+        self.assertEqual(len(session.urls), 4)
+        self.assertIn("/api/uploads/3/download-url-for-ai", session.urls[2])
+
+    def test_download_uses_for_ai_when_reference_id_missing(self):
+        session = self.ChainSession({
+            "/api/uploads/3/download-url-for-ai": self.JsonResponse({"url": self.SIGNED_FILE}),
+            self.SIGNED_FILE: self.make_response(),
+        })
+        item = make_item(reference_id="", allow_download=False)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = download_courseware(session, item, temp_dir)
+            self.assertEqual(target.read_bytes(), b"part-onepart-two")
+            self.assertEqual(session.urls[0], "https://lnt.xmu.edu.cn/api/uploads/3/download-url-for-ai")
+
+    def test_all_endpoints_forbidden_raises_permission_error(self):
+        session = self.ChainSession({
+            "/api/uploads/": self.JsonResponse({"error": "forbidden"}, status_code=403),
+        })
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(PermissionError) as caught:
+                download_courseware(session, make_item(allow_download=False), temp_dir)
+            message = str(caught.exception)
+            self.assertIn("平台拒绝下载该课件", message)
+            self.assertIn("已尝试 3 条直链", message)
+            self.assertFalse(list(Path(temp_dir).glob("*.url")))
+        self.assertEqual(len(session.urls), 3)
+
+    def test_session_expired_on_first_endpoint_stops_fallback_chain(self):
+        session = self.ChainSession({
+            "/api/uploads/reference/4/url": self.JsonResponse({"error": "unauthorized"}, status_code=401),
+        })
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(SessionExpiredError):
+                download_courseware(session, make_item(), temp_dir)
+        # 会话过期是终态：不再空跑剩余端点
+        self.assertEqual(len(session.urls), 1)
+
+
 class ModulesCacheTests(unittest.TestCase):
     """modules TTL 缓存：TTL 内同一课程只发一次章节请求，不同课程互不共享。"""
 
@@ -765,6 +889,43 @@ class ResumeDownloadTests(unittest.TestCase):
 
         courses, _source = fetch_courses(MixedSession())
         self.assertEqual([course.course_id for course in courses], ["c1"])
+
+    def test_resolve_signed_url_network_error_raises_runtime_error_not_permission_error(self):
+        from xmu_rollcall.courseware import resolve_signed_download_url
+
+        class OfflineSession:
+            def get(self, url, **kwargs):
+                raise requests.ConnectionError("network unreachable")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            resolve_signed_download_url(OfflineSession(), make_item())
+        self.assertNotIsInstance(ctx.exception, PermissionError)
+        self.assertIn("网络异常", str(ctx.exception))
+
+    def test_download_falls_back_when_first_signed_url_returns_403(self):
+        class Cdn403Response:
+            status_code = 403
+            headers = {"Content-Type": "text/plain"}
+
+            def raise_for_status(self):
+                raise requests.HTTPError("403", response=self)
+
+            def close(self):
+                return None
+
+        session = SignedUrlFallbackTests.ChainSession({
+            "/api/uploads/reference/4/url": SignedUrlFallbackTests.JsonResponse(
+                {"url": "https://cdn-denied.example.test/file.pdf"},
+            ),
+            "/api/uploads/reference/document/4/url?preview=true": SignedUrlFallbackTests.JsonResponse(
+                {"data": {"download_url": "/api/files/direct.pdf"}},
+            ),
+            "https://cdn-denied.example.test/file.pdf": Cdn403Response(),
+            "https://lnt.xmu.edu.cn/api/files/direct.pdf": FakeResponse(),
+        })
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = download_courseware(session, make_item(allow_download=False), temp_dir)
+            self.assertEqual(target.read_bytes(), b"part-onepart-two")
 
 
 if __name__ == "__main__":

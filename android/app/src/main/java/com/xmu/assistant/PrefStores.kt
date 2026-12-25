@@ -23,8 +23,7 @@ package com.xmu.assistant
  *        qq_recipient / qq_ports / widget_enabled / manual_academic_week /
  *        manual_academic_week_by_term / widget_worker_logged_in（登录态，
  *        markLoginSucceeded 置 true / clearSession 置 false）/
- *        tronclass_web_sso_cookies（畅课 WebView 免密 SSO Cookie：登录成功时由
- *        TronclassWebSessionCache 写入，clearSession 与登出一并清除）
+ *        tronclass_web_sso_cookies（历史遗留键，clearSession 顺带清理）
  * 2. exam_cache           【明文】ExamCache：考试安排多学期缓存（JSON 数组）。
  *    键：terms（学期列表）/ term_<code>（各学期摘要）/ last_probe_epoch_millis
  *    （学期窗口探测节流）。
@@ -43,6 +42,8 @@ package com.xmu.assistant
  *    键：active_plan；取消/重排时替换，使已排队的旧广播失效。登出后保留失效标识。
  *
  * 7. xmu_schedule_overrides 【明文】持久课表本地调整，按学期/课程/原时段匹配；登出保留。
+ * 8. xmu_radar_coordinates 【明文】持久课程地点库，与账号无关，登出/换号保留。
+ *    course_locations_v1 按平台 courseId 匹配；旧记录缺 id 时兼容课程标题。
  *
  * ── 登出清理链对照（clearLoggedOutUi，MainActivity；2026-08-29 与实现逐行核对）─
  * 登出时实际清理：会话键（cookie_header/score_cookie_header/score_records_json/
@@ -68,5 +69,6 @@ internal object PrefStores {
         "rollcall_seen",
         "exam_reminder",
         "xmu_schedule_overrides",
+        "xmu_radar_coordinates",
     )
 }

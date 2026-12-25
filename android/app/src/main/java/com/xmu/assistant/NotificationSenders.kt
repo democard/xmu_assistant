@@ -15,6 +15,7 @@ fun rollcallNotificationBody(event: RollcallEvent, actionUrl: String): String {
     return buildList {
         add("课程：${event.courseTitle}")
         add("类型：${event.type}")
+        if (event.type == "数字签到" && event.numberCode.isNotBlank()) add("签到码：${event.numberCode}")
         if (remainingSecondsFromDeadline(event.deadline) != null) add("截止：${event.deadline}")
         add("状态：${event.result}")
         add("打开：$actionUrl")

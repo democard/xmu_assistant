@@ -37,7 +37,7 @@ class MainActivitySourceContractTest {
         assertTrue("schedule must never auto-refresh on tab entry", "RefreshModule.SCHEDULE" !in handler)
         assertTrue("non-business entry must make no request", "RefreshModule.NONE -> Unit" in handler)
         assertTrue("top tabs must use the unified handler", "onSelected = onModuleEntered" in mainScreenSource())
-        assertTrue("tutorial navigation must use the unified handler", "TutorialPage(pageScrollState, onModuleEntered)" in mainScreenSource())
+        assertTrue("tutorial navigation must use the unified handler", "TutorialPage(onModuleEntered)" in mainScreenSource())
     }
 
     @Test
@@ -130,38 +130,22 @@ class MainActivitySourceContractTest {
     }
 
     @Test
-    fun `course selection reveals its courseware section without another refresh`() {
-        val source = pagesSource()
-        val page = source
-            .substringAfter("fun CoursewarePage(", missingDelimiterValue = "")
-            .substringBefore("fun NotificationSettingsPage(")
-        val selection = page
-            .substringAfter("fun selectCourseAndReveal(course: CourseSummary)", missingDelimiterValue = "")
-            // 切片下界跟随源码字面量：课件页文案资源化后 SectionCard 的首参改为
-            // stringResource(...)，此处同步更新为新的源码文本。切片语义（selectCourse
-            // AndReveal 起、LazyColumn 正文前）与原先逐字一致，防护面不变。
-            .substringBefore("SectionCard(stringResource(R.string.courseware_page_title))")
+    fun `course selection delegates cleanly and keeps lazy list state`() {
+        val page = sectionSource("CoursewarePage.kt")
 
         assertTrue("courseware page was not found", page.isNotBlank())
-        assertTrue("selection must keep the existing cache-first loader", "onCourseSelected(course)" in selection)
-        assertTrue("every click must create a new reveal request", "coursewareRevealRequestId += 1" in selection)
-        // LazyColumn 懒加载下 BringIntoViewRequester 对未组合 item 静默失效，必须用 LazyListState 按 index 滚动。
-        assertTrue("the courseware list must own a lazy list state", "rememberSaveable(saver = LazyListState.Saver)" in page)
-        assertTrue("the reveal effect must scroll by header item index", "animateScrollToItem(coursewareHeaderItemIndex)" in page)
-        assertTrue("the reveal must wait for the header item to be accepted", "snapshotFlow { coursewareListState.layoutInfo.totalItemsCount }" in page)
-        assertTrue("revealing must not force a second courseware refresh", "onRefreshCourseware" !in selection)
-        assertTrue("selected course buttons must use the shared reveal handler", page.split("selectCourseAndReveal(course)").size - 1 >= 2)
-        // 课程列表必须是独立 LazyColumn item（真懒加载），不能退化成整块 forEach 一次性组合
-        assertTrue("course list must be lazy items", "items(count = filteredCourses.size)" in page)
-        assertTrue("course list must not be a single forEach block", "filteredCourses.forEach" !in page)
+        assertTrue("selection must keep the existing cache-first loader", "onCourseSelected(course)" in page)
+        assertTrue("the courseware list must own a saveable lazy list state", "rememberSaveable(saver = LazyListState.Saver)" in page)
+        assertTrue("courseware items must use lazy items", "items(count = coursewareItems.size" in page)
+        assertTrue("course picker list must use lazy items", "items(count = filtered.size" in page)
     }
 
     @Test
     fun `list pages retain scroll position across rotation`() {
         val source = pagesSource()
-        // 三处 LazyColumn 页（签到/成绩/课件）都必须用 saveable 的 LazyListState，转屏不丢滚动位置
+        // 四处 LazyColumn 页（签到/成绩/课件/考试）都必须用 saveable 的 LazyListState，转屏不丢滚动位置
         val scrollStateCount = Regex("rememberSaveable\\(saver = LazyListState\\.Saver\\)").findAll(source).count()
-        assertTrue("rollcall, score and courseware pages must use saveable list state", scrollStateCount >= 3)
+        assertTrue("rollcall, score, courseware and exam pages must use saveable list state", scrollStateCount >= 4)
         // SchedulePage 的周/日/视图/详情选择必须转屏可恢复（rememberSaveable）
         val scheduleBlock = source
             .substringAfter("fun SchedulePage(", missingDelimiterValue = "")
@@ -528,22 +512,20 @@ class MainActivitySourceContractTest {
     }
 
     @Test
-    fun `strategy page enforces monitor only settings without auto answer toggles`() {
-        val pages = pagesSource()
-        val previewPages = sectionSource("PreviewPages.kt")
-        val strategy = pages
+    fun `strategy page resyncs auto answer toggles from the saved settings`() {
+        val strategySource = sectionSource("StrategyPage.kt")
+        val strategy = strategySource
             .substringAfter("fun StrategyPage(", missingDelimiterValue = "")
-            .substringBefore("SectionCard(\"考试提醒\")")
-        val previewStrategy = previewPages
-            .substringAfter("fun StrategyPreviewPage(", missingDelimiterValue = "")
-            .substringBefore("PreviewSectionHeader(\"考试提醒\")")
+        val helper = strategySource
+            .substringAfter("internal fun rememberSyncedBoolean(", missingDelimiterValue = "")
+            .substringBefore("fun StrategyPage(", missingDelimiterValue = "")
 
         assertTrue("strategy page was not found", strategy.isNotBlank())
-        assertTrue("preview strategy page was not found", previewStrategy.isNotBlank())
-        assertTrue("strategy page must disable autoAnswerNumber on save", "autoAnswerNumber = false" in strategy)
-        assertTrue("strategy page must disable autoAnswerRadar on save", "autoAnswerRadar = false" in strategy)
-        assertTrue("preview strategy page must disable autoAnswerNumber on save", "autoAnswerNumber = false" in previewStrategy)
-        assertTrue("preview strategy page must disable autoAnswerRadar on save", "autoAnswerRadar = false" in previewStrategy)
+        assertTrue("synced toggle helper was not found", helper.isNotBlank())
+        assertTrue("helper must keep a saveable local copy", "rememberSaveable { mutableStateOf(saved) }" in helper)
+        assertTrue("helper must resync from the saved value", "LaunchedEffect(saved) { state.value = saved }" in helper)
+        assertTrue("number auto answer must use the synced helper", "val number = rememberSyncedBoolean(current.autoAnswerNumber)" in strategy)
+        assertTrue("radar auto answer must use the synced helper", "val radar = rememberSyncedBoolean(current.autoAnswerRadar)" in strategy)
     }
 
     @Test
@@ -667,13 +649,15 @@ class MainActivitySourceContractTest {
     private fun mainScreenSource(): String = sectionSource("MainScreen.kt")
 
     private fun pagesSource(): String {
-        // 页面代码已按职责拆分到多个文件（Pages/SchedulePage/CoursewarePage）。
-        // 按文件名字母序拼接，保证 CoursewarePage 在 NotificationSettingsPage 之前
-        // （契约断言依赖该相对顺序）。
         val relativePaths = listOf(
             "src/main/java/com/xmu/assistant/CoursewarePage.kt",
-            "src/main/java/com/xmu/assistant/Pages.kt",
+            "src/main/java/com/xmu/assistant/ExamPage.kt",
+            "src/main/java/com/xmu/assistant/NotificationPage.kt",
+            "src/main/java/com/xmu/assistant/RollcallPage.kt",
             "src/main/java/com/xmu/assistant/SchedulePage.kt",
+            "src/main/java/com/xmu/assistant/ScorePage.kt",
+            "src/main/java/com/xmu/assistant/StrategyPage.kt",
+            "src/main/java/com/xmu/assistant/TutorialPage.kt",
         )
         val root = File(".").absolutePath
         return relativePaths.map { path ->

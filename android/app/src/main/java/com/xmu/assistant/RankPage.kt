@@ -46,7 +46,7 @@ internal fun RankPage(state: RankSectionState, onBack: () -> Unit) {
     val pending = state.cache.pending
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (state.stale) Text("成绩已变化，以下为上次排名，待重新获取。", color = themeWarning(), style = MaterialTheme.typography.bodySmall)
-        PreviewCard {
+        AppCard {
                 Text("本次计算结果", color = themePrimary(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(result?.position?.toString() ?: "—", fontSize = 44.sp, fontWeight = FontWeight.Bold, color = themePrimary())
@@ -86,8 +86,8 @@ internal fun RankPage(state: RankSectionState, onBack: () -> Unit) {
             TextButton(onClick = { abandonDialog = true }) { Text("结束本次等待") }
         }
         if (result != null) {
-            PreviewCard {
-                PreviewSectionHeader("计算范围", result.rangeName)
+            AppCard {
+                SectionHeader("计算范围", result.rangeName)
                 Text("绩点证明", fontWeight = FontWeight.Bold)
                 if (result.pdfBase64.isBlank()) Text("本地 PDF 已清理。排名与日期仍保留，已导出的副本不受影响。", style = MaterialTheme.typography.bodySmall)
                 else {
@@ -102,7 +102,7 @@ internal fun RankPage(state: RankSectionState, onBack: () -> Unit) {
                 }
             }
         }
-        PreviewCard(soft = true) {
+        AppCard(soft = true) {
             Text("需要更新排名？", fontWeight = FontWeight.Bold)
             Text("重新获取会提交新的绩点计算申请，请按需操作。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

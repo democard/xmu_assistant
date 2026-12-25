@@ -42,25 +42,21 @@ internal val primaryDestinations = listOf(
 )
 
 internal val moreDestinations = listOf(
-    AppDestination("畅课签到", "畅课网页", R.drawable.ic_nav_check, "直接进入畅课页面查看与完成签到"),
     AppDestination("课程课件", "课程课件", R.drawable.ic_nav_folder, "查找课程 · 批量下载课件"),
     AppDestination("考试安排", "考试安排", R.drawable.ic_nav_calendar, "考试时间、考场与历史安排"),
     AppDestination("通知", "通知", R.drawable.ic_nav_bell, "系统、微信与邮件提醒"),
-    AppDestination("策略", "策略与外观", R.drawable.ic_nav_settings, "监控间隔 · 考试提醒 · 主题 · 小卡片"),
+    AppDestination("策略", "策略与外观", R.drawable.ic_nav_settings, "监控策略 · 主题 · 桌面小卡片"),
     AppDestination("教程", "使用教程", R.drawable.ic_nav_help, "功能说明与常见问题"),
+    AppDestination("课程坐标", "课程坐标", R.drawable.ic_nav_location, "管理自动签到使用的地点"),
 )
 
 internal fun primaryPage(page: String): String =
-    when {
-        page == "专业排名" -> "成绩"
-        page == "畅课签到" -> "签到情况"
-        primaryDestinations.any { it.page == page } -> page
-        else -> "更多"
-    }
+    if (page == "专业排名") "成绩" else if (primaryDestinations.any { it.page == page }) page else "更多"
 
 internal fun parentPage(page: String): String =
     when (page) {
         "专业排名" -> "成绩"
+        "添加地点", "现场采点" -> "课程坐标"
         else -> if (moreDestinations.any { it.page == page }) "更多" else "首页"
     }
 
@@ -137,36 +133,53 @@ internal fun MorePage(
     downloadingCount: Int,
     onSelected: (String) -> Unit,
 ) {
+    val learningPages = setOf("课程课件", "考试安排")
+    val learningTools = moreDestinations.filter { it.page in learningPages }
+    val settingsTools = moreDestinations.filterNot { it.page in learningPages }
+
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text("校园工具", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("学习工具与偏好设置", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        moreDestinations.forEach { destination ->
-            Surface(
-                onClick = { onSelected(destination.page) },
-                shape = RoundedCornerShape(13.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    PreviewIconBox(destination.icon)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(destination.label, fontWeight = FontWeight.Bold)
-                        Text(destination.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        when {
-                            destination.page == "通知" && notificationSettingsMissing(notificationSettings) ->
-                                Text("有通知渠道待配置", style = MaterialTheme.typography.labelMedium, color = themeWarning())
-                            destination.page == "课程课件" && downloadingCount > 0 ->
-                                Text("$downloadingCount 个文件下载中", style = MaterialTheme.typography.labelMedium, color = themePrimary())
-                        }
-                    }
-                    Text("›", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SectionHeader("学习工具")
+        learningTools.forEach { destination ->
+            MoreDestinationCard(destination, notificationSettings, downloadingCount, onSelected)
+        }
+        SectionHeader("签到与设置")
+        settingsTools.forEach { destination ->
+            MoreDestinationCard(destination, notificationSettings, downloadingCount, onSelected)
+        }
+    }
+}
+
+@Composable
+private fun MoreDestinationCard(
+    destination: AppDestination,
+    notificationSettings: NotificationSettings,
+    downloadingCount: Int,
+    onSelected: (String) -> Unit,
+) {
+    Surface(
+        onClick = { onSelected(destination.page) },
+        shape = RoundedCornerShape(13.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            IconBox(destination.icon)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(destination.label, fontWeight = FontWeight.Bold)
+                Text(destination.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when {
+                    destination.page == "通知" && notificationSettingsMissing(notificationSettings) ->
+                        Text("有通知渠道待配置", style = MaterialTheme.typography.labelMedium, color = themeWarning())
+                    destination.page == "课程课件" && downloadingCount > 0 ->
+                        Text("$downloadingCount 个文件下载中", style = MaterialTheme.typography.labelMedium, color = themePrimary())
                 }
             }
+            Text("›", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

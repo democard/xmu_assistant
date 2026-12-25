@@ -64,7 +64,7 @@ class AndroidUiOptimizationTest {
     }
 
     @Test
-    fun `home page exposes today overview and monitor card without one tap sign in`() {
+    fun `home page keeps today overview and exposes restored one tap sign in`() {
         var navigated = ""
         composeRule.setContent {
             XmuMobileTheme {
@@ -81,12 +81,13 @@ class AndroidUiOptimizationTest {
                 }
             }
         }
-        composeRule.onNodeWithText("一键签到").assertDoesNotExist()
-        composeRule.onNodeWithText("自动签到快捷开关").assertDoesNotExist()
+        composeRule.onNodeWithText("一键签到").assertExists()
+        composeRule.onNodeWithText("自动签到快捷开关").assertExists()
         composeRule.onNodeWithText("今日课程").assertExists()
-        composeRule.onNodeWithText("监控设置").assertExists()
-        composeRule.onNodeWithText("通知").performClick()
-        composeRule.runOnIdle { assertEquals("通知", navigated) }
+        composeRule.onNodeWithText("近期考试").assertDoesNotExist()
+        composeRule.onNodeWithText("需在老师发起签到前保持监控开启", substring = true).assertExists()
+        composeRule.onNodeWithText("签到策略").performClick()
+        composeRule.runOnIdle { assertEquals("策略", navigated) }
     }
 
     @Test
@@ -126,13 +127,14 @@ class AndroidUiOptimizationTest {
             }
         }
         composeRule.onNodeWithText("监控中").assertExists()
-        composeRule.onNodeWithText("签到码 3819").assertDoesNotExist()
+        composeRule.onNodeWithText("签到码 3819").assertExists()
+        composeRule.onNodeWithText("签到码 4521").assertExists()
         composeRule.onNodeWithText("数字签到").assertExists()
         composeRule.onNodeWithText("雷达签到").assertExists()
         composeRule.onNodeWithText("二维码签到").assertExists()
-        composeRule.onNodeWithText("需扫码").assertDoesNotExist()
-        composeRule.onNodeWithText("复制").assertDoesNotExist()
-        composeRule.onNodeWithText("雷达坐标").assertDoesNotExist()
+        composeRule.onNodeWithText("需扫码").assertExists()
+        composeRule.onNodeWithText("复制").assertExists()
+        composeRule.onNodeWithText("雷达坐标").assertExists()
         composeRule.onNodeWithText("最近 2 次").assertExists()
         composeRule.onNodeWithText("缺勤").assertExists()
         composeRule.onNodeWithText("!").assertExists()
@@ -176,7 +178,7 @@ class AndroidUiOptimizationTest {
         var selectedTitle = ""
         composeRule.setContent {
             XmuMobileTheme {
-                CoursewarePreviewPage(
+                CoursewarePage(
                     courses = courses,
                     selectedCourse = courses.first(),
                     coursewareItems = emptyList(),
@@ -234,7 +236,7 @@ class AndroidUiOptimizationTest {
         )
         composeRule.setContent {
             XmuMobileTheme {
-                CoursewarePreviewPage(
+                CoursewarePage(
                     courses = dupCourses,
                     selectedCourse = dupCourses.first(),
                     coursewareItems = dupItems,

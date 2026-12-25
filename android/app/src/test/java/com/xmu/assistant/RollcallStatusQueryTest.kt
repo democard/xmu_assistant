@@ -149,7 +149,7 @@ class RollcallStatusQueryTest {
         assertTrue(transport.requests.all { it.method == "GET" })
         assertEquals(1, transport.requests.count { "/n1/student_rollcalls" in it.url })
         assertEquals("数字签到", events.first().type)
-        assertEquals("", events.first().numberCode)
+        assertEquals("0042", events.first().numberCode)
         assertEquals(50.0, events.first().progress?.percentage ?: -1.0, 0.0)
         assertEquals(STATUS_SIGNED, events.first().ownStatus)
         assertEquals("", events.last().numberCode)

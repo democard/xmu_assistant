@@ -133,16 +133,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPage: String = "", deepLinkSeq: Int = 1) {
     val settings = remember { AssistantSettings(activity) }
-    // 畅课 WebView 的 SSO Cookie 落盘通道：绑定后进程重启也能复用上次登录的会话，
-    // 否则每次重启后打开畅课网页都要为同步会话再走一遍 CAS 登录。
-    val tronclassWebSessionStore = remember {
-        TronclassWebSessionStore(
-            load = settings::tronclassWebSsoCookies,
-            save = settings::saveTronclassWebSsoCookies,
-            clear = settings::clearTronclassWebSsoCookies,
-        )
-    }
-    SideEffect { TronclassWebSessionCache.attach(tronclassWebSessionStore) }
     val sessionEpoch = ProcessSessionEpoch.instance
     val sessionOwner = remember { sessionEpoch.attachOwner() }
     // 组合作用域：随 Activity 销毁取消，替代裸 thread{}（防"页面已关还弹 Toast / 写已销毁状态"）。
@@ -175,7 +165,7 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
     }
     // 支持从桌面小卡片点击直接进入指定页（如「课表」）；无指定则回首页。
     // rememberSaveable：旋转屏幕（Activity 重建）后停留在原页，而不是跳回首页。
-    val knownPages = listOf("首页", "签到情况", "成绩", "课表", "考试安排", "课程课件", "通知", "教程", "策略")
+    val knownPages = listOf("首页", "签到情况", "成绩", "课表", "考试安排", "课程课件", "通知", "教程", "策略", "课程坐标", "添加地点", "现场采点")
     var page by rememberSaveable {
         mutableStateOf(openedPage.takeIf { it in knownPages } ?: "首页")
     }
@@ -470,11 +460,10 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
 
     fun clearLoggedOutUi() {
         MainSessionFreshness.clear()
+        ProcessRollcallNumberPush.clear()
         activity.stopService(Intent(activity, RollcallMonitorService::class.java))
         cookieHeader = ""
         loggedIn = false
-        TronclassWebSessionCache.clear()
-        clearTronclassWebCookies()
         rollcall.clearAll()
         scores.clearAll()
         // 清成绩持久化与教务 cookie：避免换账号/重启后旧账号成绩与教务会话残留（串号/复活）
@@ -520,6 +509,7 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
 
     fun invalidateMainSessionUi() {
         MainSessionFreshness.clear()
+        ProcessRollcallNumberPush.clear()
         activity.stopService(Intent(activity, RollcallMonitorService::class.java))
         settings.cookieHeader = ""
         // scoreCookieHeader 是教务(ids/jw)身份域 cookie：不清会让自动续登失败路径
@@ -665,10 +655,6 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
                             sessionEpoch.completeLogin(loginAttempt, username, password)
                         ) {
                             settings.cookieHeader = result.cookieHeader
-                            // 与手动登录/畅课网页续登共用同一份 SSO Cookie 缓存：自动恢复登录成功后
-                            // 不回填，用户接着打开畅课网页会为同步会话再登录一次（背靠背 CAS）。
-                            TronclassWebSessionCache.update(accountUsername, result.ssoCookiesByOrigin)
-                            prewarmTronclassWebCookiesAsync(result.cookieHeader, result.ssoCookiesByOrigin)
                             settings.markLoginSucceeded()
                             cookieHeader = result.cookieHeader
                             loggedIn = true
@@ -792,12 +778,6 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
                     recovery.finishProbe(probeToken, SystemClock.elapsedRealtime())
                     if (probeResult.health == SessionHealth.VALID) {
                         probeResult.rollcallEvents?.let { rollcall.applyStartupProbeEvents(it) }
-                        if (capturedUsername.isNotBlank()) {
-                            workScope.launch(Dispatchers.IO) {
-                                val cachedSso = TronclassWebSessionCache.get(capturedUsername)
-                                prewarmTronclassWebCookiesAsync(capturedCookie, cachedSso)
-                            }
-                        }
                     }
                 } else recovery.cancelProbe(probeToken)
             }
@@ -989,8 +969,7 @@ fun XmuAssistantApp(activity: ComponentActivity, openedEventId: String, openedPa
         page = page,
         openedEventId = openedEventId,
         identity = IdentityUiState(username, password, loggedIn),
-        // 畅课网页页读取响应式会话 Cookie：续登后拿到的是新值，而不是 settings 里未触发重组的旧快照
-        cookieHeader = cookieHeader,
+
         setUsername = { username = it },
         setPassword = { password = it },
         notificationSettings = notificationSettings,

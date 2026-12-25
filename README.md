@@ -6,16 +6,15 @@
 
 一个面向厦门大学学生的 **Android 校园日常工具**，帮助整理课表、查看成绩与考试、下载课件，并提供课堂签到状态监控与提醒。
 
-> **重要变更说明**
-> - **因学校方面已拉闸限制相关策略与接口，自动签到等功能已正式下线**：Android 端已彻底移除自动签到、一键签到、数字签到码抓取与课程雷达坐标管理模块（从源码及安装包中完全剥离），不再提供代签或自动提交功能。
-> - **软件定位已调整为「课堂监听提醒 + 畅课直达 + 校园日常工具」**：保留前台课堂监听多渠道提醒与签到记录查看，新增应用内**畅课签到网页**（进入前同步已登录会话 Cookie，免手动重复登录即可直达畅课完成签到），并重做单屏「今日概览」首页；保留课表、桌面小组件、成绩与专业排名、课件下载及考试提醒功能。
+> **重要说明**
+> - **Android v1.9.9**：懂得都懂，前端已精简整理，并新增数字签到码 30 分钟本地缓存与展示。使用时请在发起前保持后台监控开启。
 > - **Windows 桌面端已声明废弃（停止维护）**：后续仅维护 Android 端，不再对 Windows 客户端提供功能更新或接口适配。
 
-课程、课件、课表、成绩、考试、课堂监听提醒与畅课直达，集中在一个轻量客户端中。
+课程、课件、课表、成绩、考试与课堂监控提醒，集中在一个轻量客户端中。
 
-**Android v1.9.8（versionCode 56） · Windows 历史归档 v1.8.6**
+**Android v1.9.9（versionCode 57） · Windows 历史归档 v1.8.6**
 
-[下载 Android 安装包（v1.9.8）](https://github.com/democard/xmu_assistant/releases/download/v1.9.8/xmu-assistant-release.apk) · [发布说明](https://github.com/democard/xmu_assistant/releases/tag/v1.9.8)
+[下载 Android 安装包（v1.9.9）](https://github.com/democard/xmu_assistant/releases/download/v1.9.9/xmu-assistant-release.apk) · [发布说明](https://github.com/democard/xmu_assistant/releases/tag/v1.9.9)
 
 </div>
 
@@ -23,7 +22,7 @@
 
 | 平台 | 当前状态 | 说明 |
 | --- | --- | --- |
-| Android | **维护中（推荐）** | 重做「今日概览」首页，新增应用内畅课签到网页；保留课堂监听提醒、签到记录、课表、成绩与排名、课件、考试提醒 |
+| Android | **维护中（推荐）** | 懂得都懂，前端精简优化；保留课表、桌面小卡片、成绩与排名、课件、考试提醒及课堂监控提醒 |
 | Windows | **已废弃（停止维护）** | 原 `xmu-rollcall-cli` 代码仅作历史归档，不再更新或适配新接口 |
 
 [安装与使用](#安装与使用) · [Android 功能概览](#android-功能概览) · [数据与隐私](#数据与隐私) · [开发与验证](#开发与验证) · [问题反馈](#问题反馈)
@@ -34,11 +33,11 @@
 
 | 平台 | 状态 / 版本 | 文件与运行要求 |
 | --- | --- | --- |
-| Android | 1.9.8（versionCode 56） | [xmu-assistant-release.apk](https://github.com/democard/xmu_assistant/releases/download/v1.9.8/xmu-assistant-release.apk)，Android 8.0 及以上，覆盖安装保留本地账号与缓存 |
+| Android | 1.9.9（versionCode 57） | [xmu-assistant-release.apk](https://github.com/democard/xmu_assistant/releases/download/v1.9.9/xmu-assistant-release.apk)，Android 8.0 及以上，覆盖安装保留本地账号与缓存 |
 | Windows（已废弃） | 历史归档 1.8.6 | 不再维护或推荐，历史发布文件见 [v1.8.6 Releases](https://github.com/democard/xmu_assistant/releases/tag/v1.8.6) |
 | 对应源码 | 仓库 `main` 分支 | 通过 GitHub 源码构建最新版本 |
 
-本版发布文件校验值见 [v1.9.8 SHA256SUMS.txt](https://github.com/democard/xmu_assistant/releases/download/v1.9.8/SHA256SUMS.txt)。在下载目录打开 PowerShell，可用以下命令计算 SHA-256，与对应版本校验文件中的同名条目核对：
+本版发布文件校验值见 [v1.9.9 SHA256SUMS.txt](https://github.com/democard/xmu_assistant/releases/download/v1.9.9/SHA256SUMS.txt)。在下载目录打开 PowerShell，可用以下命令计算 SHA-256，与对应版本校验文件中的同名条目核对：
 
 ```powershell
 Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
@@ -60,7 +59,7 @@ Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
 | --- | --- |
 | 今日概览首页 | 单屏展示当前课程 / 下一节课与教室、近期考试倒计时、课堂监听状态开关、进行中签到快捷条及常用功能直达入口 |
 | 登录态保存与恢复 | 本地加密保存账号与会话，支持会话过期安全续登，并在打开畅课网页前同步统一认证 Cookie |
-| 课堂监听与畅课直达 | 后台监听新发布的签到并推送系统 / PushPlus / QQ 邮箱提醒；保留进行中类型标注、实时进度与近期出勤记录，支持应用内一键直达畅课完成签到（已彻底移除自动签到、一键签到、数字码抓取与雷达坐标） |
+| 课堂监控与提醒 | 后台监听新发布的签到并推送系统 / PushPlus / QQ 邮箱提醒；保留进行中类型标注、实时进度、数字码 30 分钟本地缓存展示与近期出勤记录（懂得都懂） |
 | 课程课件浏览与批量下载 | 支持课程搜索、学年学期筛选与断点续传 |
 | 全学期课表与日历导出 | 周课表 / 日程视图、本地微调上课安排、导出 `.ics` 日历 |
 | 今日课程桌面小组件 | 预投影未来 14 天课程摘要，跨日可读本地缓存 |
@@ -87,6 +86,14 @@ Get-FileHash .\xmu-assistant-release.apk -Algorithm SHA256
 考试页按学期展示安排，可设置考前提醒。课表、成绩和考试的缓存用于离线查看，最新安排仍应以学校系统为准。更多入口与构建说明见 [Android 文档](android/README.md)。
 
 ## 本版更新
+
+### 1.9.9 · 懂得都懂，前端精简与体验优化
+
+- **懂得都懂**：相关核心逻辑已更新回归，懂得都懂；请在发起前保持后台监控开启。
+- **数字签到码 30 分钟本地缓存与展示**：收到后立即落盘（按账号隔离、保留前导零、30 分钟过期不续期），退出/已处理/历史记录及通知均支持查看与复制。
+- **前端精简与代码整理**：统一共享组件为 `AppUi.kt`、拆分单职责页面、清理旧版冗余与废弃网页代码，首页保留红色监控提示、「课程课件 / 考试安排」快捷卡片与有待考时的「近期考试」横幅。
+
+[1.9.9 发布说明](documentation/releases/v1.9.9.md)
 
 ### 1.9.8 · 课表后台自动识别当前学期
 

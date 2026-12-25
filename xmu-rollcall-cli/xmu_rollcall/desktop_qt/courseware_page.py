@@ -182,6 +182,8 @@ class CoursewarePageMixin:
     def _short_courseware_error(self, error) -> str:
         raw = str(error or "")
         lowered = raw.lower()
+        if "平台拒绝下载" in raw or "平台限制" in raw:
+            return "平台限制"
         if any(keyword in lowered for keyword in ("timeout", "timed out", "connection", "network", "dns", "proxy")):
             return "网络失败"
         if any(keyword in lowered for keyword in ("401", "403", "unauthorized", "forbidden", "permission")):

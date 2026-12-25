@@ -1,6 +1,6 @@
 # 项目扫描与修复验证报告
 
-当前 Android 版本见 [1.9.8 发布说明](documentation/releases/v1.9.8.md)；上一版详见 [1.9.7 发布说明](documentation/releases/v1.9.7.md)与[验证记录](documentation/verification-1.9.7.md)。
+当前 Android 版本见 [1.9.9 发布说明](documentation/releases/v1.9.9.md)；上一版详见 [1.9.8 发布说明](documentation/releases/v1.9.8.md)与 [1.9.7 验证记录](documentation/verification-1.9.7.md)。
 
 历史双端版本见 [1.8.6 发布说明](documentation/releases/v1.8.6.md)与[验证记录](documentation/verification-1.8.6.md)，对应源码维护过程见 [2026-11-21 第一轮](documentation/debug-2026-11-21.md)、[第二轮](documentation/debug-2026-11-21-round2.md)与[第三轮](documentation/debug-2026-11-21-round3.md)。历史发布说明见 [1.8.5](documentation/releases/v1.8.5.md)；历史源码维护见 [2026-10-24 八项修复记录](documentation/repair8-2026-10-24.md)与[复核任务记录](documentation/review-2026-10-24.md)，历史发布验证见 [1.8.4 验证记录](documentation/verification-1.8.4.md)。下文保留历史源码、测试与发布证据，不作为当前发布验证结果。
 

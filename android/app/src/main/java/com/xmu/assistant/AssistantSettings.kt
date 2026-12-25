@@ -48,22 +48,6 @@ class AssistantSettings private constructor(
         get() = prefs.getString("cookie_header", "") ?: ""
         set(value) = prefs.edit().putString("cookie_header", value).apply()
 
-    /**
-     * 畅课 WebView 免密 SSO Cookie（加密持久化，见 TronclassWebSessionCache）：进程重启后
-     * 打开畅课网页不必为同步会话重新走一遍 CAS 登录。返回 (归属账号, Cookie)；
-     * 归属账号与当前 username 不一致时由读取方视为空（换号不复用上一账号的会话）。
-     */
-    fun tronclassWebSsoCookies(): Pair<String, Map<String, List<String>>> =
-        tronclassSsoCookiesFromJson(prefs.getString("tronclass_web_sso_cookies", "") ?: "")
-
-    fun saveTronclassWebSsoCookies(owner: String, cookies: Map<String, List<String>>) {
-        prefs.edit().putString("tronclass_web_sso_cookies", tronclassSsoCookiesToJson(owner, cookies)).apply()
-    }
-
-    fun clearTronclassWebSsoCookies() {
-        prefs.edit().remove("tronclass_web_sso_cookies").apply()
-    }
-
     var autoLoginPolicy: AutoLoginPolicy
         get() = autoLoginPolicyStore.policy
         set(value) { autoLoginPolicyStore.policy = value }

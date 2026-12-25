@@ -203,8 +203,7 @@ internal fun MainScreen(
     page: String,
     openedEventId: String,
     identity: IdentityUiState,
-    /** 当前会话 Cookie（响应式）：仅畅课网页页使用，续登后跟随更新。 */
-    cookieHeader: String,
+
     setUsername: (String) -> Unit,
     setPassword: (String) -> Unit,
     notificationSettings: NotificationSettings,
@@ -255,17 +254,21 @@ internal fun MainScreen(
     val setMonitorRunning = monitorWrites.setMonitorRunning
     val (courses, selectedCourse, coursesLoading, coursesRefreshError) = courseState
     val (toast, toastSeverity, busy, downloadingCount) = status
+    val radarCoordinateStore = remember(activity) { RadarCoordinateStore(activity) }
+    var coordinateTarget by remember(username, loggedIn) { mutableStateOf<CourseSummary?>(null) }
+    val currentSemesterCoordinateCourses = remember(courses, schedule.termCode, schedule.entries) {
+        currentTermCoordinateCourses(courses, schedule.termCode, schedule.entries)
+    }
+    val currentTermCoordinateTarget = remember(coordinateTarget, currentSemesterCoordinateCourses) {
+        coordinateTarget?.let { target ->
+            currentSemesterCoordinateCourses.firstOrNull { course ->
+                (course.id.isNotBlank() && course.id == target.id) ||
+                    normalizeCourseTitle(course.title) == normalizeCourseTitle(target.title)
+            }
+        }
+    }
     // 设置页写入的是 prefs，不是 Compose State；递增此值让课表页重读校准周次。
     val manualWeekRevision = remember { mutableIntStateOf(0) }
-    var tronclassTargetEvent by remember { mutableStateOf<RollcallEvent?>(null) }
-    var tronclassReturnPage by rememberSaveable { mutableStateOf("首页") }
-    val tronclassWebViewHost = remember { TronclassWebViewHost() }
-    DisposableEffect(Unit) {
-        onDispose { tronclassWebViewHost.destroy() }
-    }
-    LaunchedEffect(loggedIn, username) {
-        if (!loggedIn || username.isBlank()) tronclassWebViewHost.destroy()
-    }
     val upcomingHomeExams = remember(exam.summary) {
         val nowMillis = System.currentTimeMillis()
         exam.summary?.exams
@@ -298,9 +301,7 @@ internal fun MainScreen(
             activity.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             onDispose { }
         }
-        AppBackNavigation(page, onSelected = { dest ->
-            onModuleEntered(if (page == "畅课签到") tronclassReturnPage else dest)
-        })
+        AppBackNavigation(page, onSelected = onModuleEntered)
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Box(
                 modifier = Modifier
@@ -322,9 +323,7 @@ internal fun MainScreen(
                         loggedIn = loggedIn,
                         page = page,
                         showBack = page != "首页" && primaryDestinations.none { it.page == page },
-                        onBack = {
-                            onModuleEntered(if (page == "畅课签到") tronclassReturnPage else parentPage(page))
-                        },
+                        onBack = { onModuleEntered(parentPage(page)) },
                     )
                     Box(
                         modifier = Modifier
@@ -345,27 +344,43 @@ internal fun MainScreen(
                                 historyUpdatedAtMillis = rollcall.historyUpdatedAtMillis,
                                 loggedIn = loggedIn,
                                 monitorRunning = monitorRunning,
+                                coordinateStore = radarCoordinateStore,
+                                oneTapBusy = rollcall.oneTapBusy,
+                                onOneTapSignIn = { rollcall.oneTapSignIn() },
+                                onOpenStrategy = { onModuleEntered("策略") },
+                                onManageCoordinates = { courseId, courseTitle ->
+                                    coordinateTarget = CourseSummary(courseId, courseTitle)
+                                    onModuleEntered("课程坐标")
+                                },
+                                onOpenCoordinatesHome = { onModuleEntered("课程坐标") },
                                 onRefresh = {
-                                    // 顶部按钮一键刷两块（独立互斥门，可并行）
                                     rollcall.refresh()
                                     rollcall.refreshHistory(forceVerifyAll = true)
                                 },
-                                onOpenTronclass = { event ->
-                                    tronclassTargetEvent = event
-                                    tronclassReturnPage = "签到情况"
-                                    onModuleEntered("畅课签到")
-                                },
                             )
-                            "畅课签到" -> TronclassRollcallPage(
-                                loggedIn = loggedIn,
-                                cookieHeader = cookieHeader,
-                                username = username,
-                                password = password,
-                                targetEvent = tronclassTargetEvent ?: rollcall.events.firstOrNull(),
-                                onBack = { onModuleEntered(tronclassReturnPage) },
-                                onOpenStatus = { onModuleEntered("签到情况") },
-                                prepareSession = homeActions::prepareWebSession,
-                                webViewHost = tronclassWebViewHost,
+                            "课程坐标" -> CourseCoordinatePage(
+                                courses = currentSemesterCoordinateCourses,
+                                initialCourse = currentTermCoordinateTarget,
+                                store = radarCoordinateStore,
+                                show = show,
+                                onCourseSelected = { coordinateTarget = it },
+                                onAddPlace = { onModuleEntered("添加地点") },
+                                onCapture = { onModuleEntered("现场采点") },
+                            )
+                            "添加地点" -> AddRadarPlacePage(
+                                courses = currentSemesterCoordinateCourses,
+                                initialCourse = currentTermCoordinateTarget,
+                                store = radarCoordinateStore,
+                                show = show,
+                                onSaved = { onModuleEntered("课程坐标") },
+                                onCapture = { onModuleEntered("现场采点") },
+                            )
+                            "现场采点" -> OnsiteRadarCapturePage(
+                                courses = currentSemesterCoordinateCourses,
+                                initialCourse = currentTermCoordinateTarget,
+                                store = radarCoordinateStore,
+                                show = show,
+                                onSaved = { onModuleEntered("课程坐标") },
                             )
                             "课表" -> SchedulePage(
                                 entries = schedule.entries,
@@ -394,7 +409,7 @@ internal fun MainScreen(
                                 onOpenRank = { onModuleEntered("专业排名") },
                             )
                             "专业排名" -> RankPage(scores.ranking) { onModuleEntered("成绩") }
-                            "考试安排" -> ExamPreviewPage(
+                            "考试安排" -> ExamPage(
                                 summary = exam.summary,
                                 validTerms = exam.validTerms,
                                 selectedTerm = exam.selectedTerm,
@@ -405,7 +420,7 @@ internal fun MainScreen(
                                 onRefresh = exam::refresh,
                                 autoUpdated = exam.autoUpdated,
                             )
-                            "课程课件" -> CoursewarePreviewPage(
+                            "课程课件" -> CoursewarePage(
                                 courses = courses,
                                 selectedCourse = selectedCourse,
                                 coursewareItems = courseware.coursewareItems,
@@ -444,23 +459,13 @@ internal fun MainScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     when (page) {
-                                        "更多" -> MorePage(
-                                            notificationSettings = notificationSettings,
-                                            downloadingCount = downloadingCount,
-                                            onSelected = { dest ->
-                                                if (dest == "畅课签到") {
-                                                    tronclassTargetEvent = rollcall.events.firstOrNull()
-                                                    tronclassReturnPage = "更多"
-                                                }
-                                                onModuleEntered(dest)
-                                            },
-                                        )
-                                        "通知" -> NotificationSettingsPreviewPage(settings, notificationSettings, testNotifications) {
+                                        "更多" -> MorePage(notificationSettings, downloadingCount, onSelected = onModuleEntered)
+                                        "通知" -> NotificationSettingsPage(settings, notificationSettings, testNotifications) {
                                             onNotificationSettingsSaved(it)
                                             show("通知设置已保存")
                                         }
-                                        "教程" -> TutorialPage(pageScrollState, onModuleEntered)
-                                        "策略" -> StrategyPreviewPage(
+                                        "教程" -> TutorialPage(onModuleEntered)
+                                        "策略" -> StrategyPage(
                                             settings,
                                             schedule.termCode,
                                             rollcallSettings,
@@ -589,15 +594,17 @@ internal fun MainScreen(
                                                     show("监控已启动")
                                                 }
                                             },
-                                            onStopMonitor = { homeActions.onStopMonitor(monitor.monitorTransitionInProgress, monitor.monitorTransitionId) },
-                                            onOpenBackgroundSettings = onOpenBackgroundSettings,
-                                            onNavigate = { target ->
-                                                if (target == "畅课签到") {
-                                                    tronclassTargetEvent = rollcall.events.firstOrNull()
-                                                    tronclassReturnPage = "首页"
-                                                }
-                                                onModuleEntered(target)
-                                            },
+                                             onStopMonitor = { homeActions.onStopMonitor(monitor.monitorTransitionInProgress, monitor.monitorTransitionId) },
+                                             onAutoChanged = { enabled ->
+                                                 val next = toggleAllAutoAnswer(rollcallSettings, enabled)
+                                                 setRollcallSettings(next)
+                                                 settings.saveRollcall(next)
+                                                 show(if (enabled && !monitorRunning) "已开启数字和雷达自动处理；尚未生效，请先启动监控" else if (enabled) "已开启数字和雷达自动处理" else "已关闭数字和雷达自动处理，仍会保留签到提醒")
+                                             },
+                                             onOneTapSignIn = { rollcall.oneTapSignIn() },
+                                             oneTapBusy = rollcall.oneTapBusy,
+                                             onOpenBackgroundSettings = onOpenBackgroundSettings,
+                                             onNavigate = onModuleEntered,
                                             currentRollcalls = rollcall.events,
                                             rollcallLoading = rollcall.loading,
                                             rollcallError = rollcall.refreshError,

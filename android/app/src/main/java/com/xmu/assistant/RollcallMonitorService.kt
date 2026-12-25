@@ -16,6 +16,7 @@ import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.Condition
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
@@ -111,18 +112,23 @@ class RollcallMonitorService : Service() {
         wakeLock: ReentrantLock? = null,
         wakeCondition: Condition? = null,
         wakeOnNetworkRestore: Boolean = false,
+        pushWoke: AtomicBoolean? = null,
     ) {
         val startGen = XmuNetworkObserver.currentGeneration()
         val deadline = SystemClock.elapsedRealtime() + totalMillis
         while (true) {
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0 || !isMonitorRunActive(token, settings)) return
+            if (pushWoke?.compareAndSet(true, false) == true) return
             if (wakeOnNetworkRestore && XmuNetworkObserver.currentGeneration() != startGen) return
             try {
                 val slice = minOf(500L, remaining)
-                if (wakeOnNetworkRestore && wakeLock != null && wakeCondition != null) {
+                if (wakeLock != null && wakeCondition != null) {
                     wakeLock.withLock {
-                        if (XmuNetworkObserver.currentGeneration() != startGen || !isMonitorRunActive(token, settings)) return
+                        if (pushWoke?.compareAndSet(true, false) == true) return
+                        if (wakeOnNetworkRestore && XmuNetworkObserver.currentGeneration() != startGen ||
+                            !isMonitorRunActive(token, settings)
+                        ) return
                         wakeCondition.await(slice, TimeUnit.MILLISECONDS)
                     }
                 } else {
@@ -138,25 +144,42 @@ class RollcallMonitorService : Service() {
         val settings = AssistantSettings(this)
         val wakeLock = ReentrantLock()
         val wakeCondition = wakeLock.newCondition()
-        val unregisterNetworkListener = XmuNetworkObserver.addNetworkAvailableListener {
-            wakeLock.withLock { wakeCondition.signalAll() }
-        }
-        // seen 去重集合持久化（观察记录③，自由区修复）：
-        // 进程被杀后重启，恢复已处理过的签到 id，避免重复通知/重复应答。
-        // 约束：绑定账号（cookie 变化即清空）；恢复后不跳过判读（pollOnce 照常，
-        // seen 仅用于去重轮询间隔内的重复返回，不改变"什么算新签到"的判定）。
-        // 按处理先后保序恢复：超限驱逐删最旧，不会误删最近处理过的事件。
-        // cookie 快照：整个运行周期以此为准，持久化也绑定快照——
-        // 若读实时 cookie，运行中换号会把旧账号已处理 id 记到新账号名下，
-        // 新账号同 id 签到随后被 restoreSeen 误判「已处理」，不通知也不应答。
-        val cookieSnapshot = settings.cookieHeader
-        val restoredLegacy = restoreLegacySeenRollcalls(cookieSnapshot)
-        val notified = ArrayDeque(restoreRollcallIds(cookieSnapshot, NOTIFIED_LIST_KEY, restoredLegacy))
-        val notifiedSet = notified.toMutableSet()
-        val completed = ArrayDeque(restoreRollcallIds(cookieSnapshot, COMPLETED_LIST_KEY, restoredLegacy))
-        val completedSet = completed.toMutableSet()
-        val answerAttempts = restoreAnswerAttempts(cookieSnapshot).toMap(linkedMapOf())
+        val pushWoke = AtomicBoolean(false)
+        var numberPushHandle: ProcessRollcallNumberPush.Handle? = null
+        var unregisterNetworkListener: (() -> Unit)? = null
         try {
+            unregisterNetworkListener = XmuNetworkObserver.addNetworkAvailableListener {
+                wakeLock.withLock { wakeCondition.signalAll() }
+            }
+            // seen 去重集合持久化（观察记录③，自由区修复）：
+            // 进程被杀后重启，恢复已处理过的签到 id，避免重复通知/重复应答。
+            // 约束：绑定账号（cookie 变化即清空）；恢复后不跳过判读（pollOnce 照常，
+            // seen 仅用于去重轮询间隔内的重复返回，不改变"什么算新签到"的判定）。
+            // 按处理先后保序恢复：超限驱逐删最旧，不会误删最近处理过的事件。
+            // cookie 快照：整个运行周期以此为准，持久化也绑定快照——
+            // 若读实时 cookie，运行中换号会把旧账号已处理 id 记到新账号名下，
+            // 新账号同 id 签到随后被 restoreSeen 误判「已处理」，不通知也不应答。
+            val cookieSnapshot = settings.cookieHeader
+            val accountId = settings.username
+            val numberCodeCache = RollcallNumberCodeCache.forContext(this, accountId)
+            val numberPush = ProcessRollcallNumberPush.acquire(
+                cookieSnapshot,
+                onWake = {
+                    pushWoke.set(true)
+                    wakeLock.withLock { wakeCondition.signalAll() }
+                },
+                onCodeObserved = { courseId, rollcallId, code ->
+                    numberCodeCache.remember(rollcallId, courseId, code)
+                },
+            )
+            numberPushHandle = numberPush
+            val push = numberPush.push
+            val restoredLegacy = restoreLegacySeenRollcalls(cookieSnapshot)
+            val notified = ArrayDeque(restoreRollcallIds(cookieSnapshot, NOTIFIED_LIST_KEY, restoredLegacy))
+            val notifiedSet = notified.toMutableSet()
+            val completed = ArrayDeque(restoreRollcallIds(cookieSnapshot, COMPLETED_LIST_KEY, restoredLegacy))
+            val completedSet = completed.toMutableSet()
+            val answerAttempts = restoreAnswerAttempts(cookieSnapshot).toMap(linkedMapOf())
             while (isMonitorRunActive(token, settings)) {
                 val rollcallSettings = settings.rollcall()
                 val intervalSeconds = rollcallSettings.pollIntervalSeconds.coerceIn(1, 300)
@@ -165,23 +188,33 @@ class RollcallMonitorService : Service() {
                     if (liveCookie.isBlank()) error("登录已过期，请重新登录")
                     // 运行中换号/重登：seen 与新账号不匹配，退出循环，由重登流程重启监控
                     if (liveCookie != cookieSnapshot) return
-                    val engine = RollcallEngine(liveCookie)
-                    // 同一轮详情 GET 同时供进度和本人状态使用。
+                    val coordinateStore = RadarCoordinateStore(this)
+                    val engine = RollcallEngine(
+                        liveCookie,
+                        numberPush = push,
+                        radarCoordinateProvider = { event ->
+                            coordinateStore.preferredFor(event.courseId, event.courseTitle)
+                        },
+                        numberCodeCache = numberCodeCache,
+                    )
+                    // 同一轮详情 GET 同时供进度门槛、本人状态和数字码使用。
                     val allEvents = engine.pollWithDetails(settings.username)
+                    // 已签、请假、结束或过期的活动不再保留数字签到候选，避免旧码重放。
+                    allEvents.forEach { event ->
+                        val ownStatus = event.ownStatus ?: event.status
+                        if (event.isExpired || isTerminalRollcallStatus(ownStatus)) {
+                            push.discard(event.id, event.courseId.takeIf { it.isNotBlank() })
+                        }
+                    }
                     // 自适应轮询节奏（与桌面端 MonitorWorker 对齐）：存在进行中的签到
                     // （remainingSeconds > 0）时切密集轮询，空闲时段维持用户设定间隔。
                     // 平均发现延迟从 interval/2 降到 ACTIVE_POLL_INTERVAL_SECONDS/2；
                     // 密集期只覆盖课堂签到窗口，日均请求量几乎不变。
                     val activeRollcall = allEvents.any { (it.remainingSeconds ?: 0L) > 0 }
-                    // 已下线自动签到，仅保留签到监控与多渠道提醒
-                    val monitorOnlySettings = rollcallSettings.copy(
-                        autoAnswerNumber = false,
-                        autoAnswerRadar = false,
-                    )
                     try {
                         processRollcallMonitorPoll(
                             events = allEvents,
-                            settings = monitorOnlySettings,
+                            settings = rollcallSettings,
                             notifiedIds = notifiedSet,
                             completedIds = completedSet,
                             answerAttempts = answerAttempts,
@@ -189,7 +222,28 @@ class RollcallMonitorService : Service() {
                                 monitorWorkerCoordinator.runIfCurrent(token, settings.monitorDesired, action)
                             },
                             onNotify = { notifyRollcall(it) },
-                            onAnswer = { false },
+                            onAnswer = { event ->
+                                RollcallAnswerGate.answerOnce(
+                                    accountId = settings.username,
+                                    cookieHeader = cookieSnapshot,
+                                    rollcallId = event.id,
+                                    canAnswer = {
+                                        isMonitorRunActive(token, settings) &&
+                                            settings.cookieHeader == cookieSnapshot &&
+                                            settings.rollcall() == rollcallSettings
+                                    },
+                                    answer = {
+                                        engine.answer(event).also { accepted ->
+                                            if (accepted) {
+                                                push.discard(
+                                                    event.id,
+                                                    event.courseId.takeIf { it.isNotBlank() },
+                                                )
+                                            }
+                                        }
+                                    },
+                                )
+                            },
                             onSuccess = settings::recordMonitorSuccess,
                             settingsStillCurrent = {
                                 settings.cookieHeader == cookieSnapshot && settings.rollcall() == rollcallSettings
@@ -216,7 +270,14 @@ class RollcallMonitorService : Service() {
                     val waitSeconds =
                         if (activeRollcall) minOf(intervalSeconds, ACTIVE_POLL_INTERVAL_SECONDS)
                         else intervalSeconds
-                    awaitInterruptible(token, settings, waitSeconds * 1000L)
+                    awaitInterruptible(
+                        token,
+                        settings,
+                        waitSeconds * 1000L,
+                        wakeLock = wakeLock,
+                        wakeCondition = wakeCondition,
+                        pushWoke = pushWoke,
+                    )
                 } catch (error: MainSessionExpiredException) {
                     // 会话过期是终态：不再每 5s 无限空转重试（否则后台永久弱扫描服务器且
                     // 永不触发重登）。记录一次失败 + 通知一次后退出 worker，交由上层
@@ -258,11 +319,13 @@ class RollcallMonitorService : Service() {
                         wakeLock = wakeLock,
                         wakeCondition = wakeCondition,
                         wakeOnNetworkRestore = true,
+                        pushWoke = pushWoke,
                     )
                 }
             }
         } finally {
-            unregisterNetworkListener()
+            numberPushHandle?.close()
+            unregisterNetworkListener?.invoke()
             monitorWorkerCoordinator.complete(token)
             if (workerToken == token) workerToken = null
             // worker 因会话过期/换号/停止退出后，Service 若继续前台常驻会顶着
@@ -301,9 +364,14 @@ class RollcallMonitorService : Service() {
         )
         // 本地通知（快速、无网络）：留在 gate 互斥区内，保证登出/暂停时不会漏发本地提醒
         val localPosted = postReminderNotification(event.id.hashCode(), notify.systemEnabled) {
+            val codeSuffix = if (event.type == "数字签到" && event.numberCode.isNotBlank()) {
+                " · 签到码 ${event.numberCode}"
+            } else {
+                ""
+            }
             Notification.Builder(this, REMINDER_CHANNEL_ID)
                 .setContentTitle("虾大助手 签到提醒")
-                .setContentText("${event.courseTitle} / ${event.type}")
+                .setContentText("${event.courseTitle} / ${event.type}$codeSuffix")
                 .setStyle(Notification.BigTextStyle().bigText(rollcallNotificationBody(event, actionUrl)))
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentIntent(pendingIntent)

@@ -275,7 +275,7 @@ class RollcallHistoryClientTest {
     }
 
     @Test
-    fun `history single detail request yields status and progress without number code`() {
+    fun `history single detail request yields status progress and number code`() {
         val transport = FakeHistoryTransport(
             courses = listOf(course("c1", "课程一", "2026-1")),
             rollcallsByCourse = mapOf("c1" to listOf("""{"id":"r1","rollcall_time":"2026-07-01T08:00:00","is_number":true}""")),
@@ -288,7 +288,7 @@ class RollcallHistoryClientTest {
         val item = client(transport).fetchRecentRollcalls("u1", fakeCourses()).single()
         assertEquals(STATUS_SIGNED, item.ownStatus)
         assertEquals(50.0, item.progress?.percentage ?: -1.0, 0.0)
-        assertEquals("", item.numberCode)
+        assertEquals("0042", item.numberCode)
         assertEquals(1, transport.requests.count { "/api/rollcall/r1/student_rollcalls" in it.url })
     }
 

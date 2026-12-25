@@ -217,7 +217,7 @@ class RollcallHistorySectionStateTest {
         assertTrue(harness.state.refresh())
         assertTrue(await { !harness.state.loading })
         assertEquals("数字签到", harness.state.events.single().type)
-        assertEquals("", harness.state.events.single().numberCode)
+        assertEquals("0042", harness.state.events.single().numberCode)
         assertEquals(50.0, harness.state.events.single().progress?.percentage ?: -1.0, 0.0)
         assertTrue(transport.requests.all { it.method == "GET" })
     }
@@ -233,7 +233,7 @@ class RollcallHistorySectionStateTest {
         assertTrue(harness.state.refresh(showFeedback = false))
         assertTrue(await { !harness.state.loading })
         assertEquals("数字签到", harness.state.events.single().type)
-        assertEquals("", harness.state.events.single().numberCode)
+        assertEquals("0042", harness.state.events.single().numberCode)
         assertTrue(harness.state.updatedAtMillis > 0L)
         assertTrue(messages.isEmpty())
         assertTrue(transport.requests.isNotEmpty())

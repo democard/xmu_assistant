@@ -168,6 +168,7 @@ class CoursewarePageLogicTest(unittest.TestCase):
         host = self._host()
         self.assertEqual(host._short_courseware_error("Connection timeout after 30s"), "网络失败")
         self.assertEqual(host._short_courseware_error("HTTP 403 Forbidden"), "登录过期")
+        self.assertEqual(host._short_courseware_error("平台拒绝下载该课件（已尝试 3 条直链）"), "平台限制")
         self.assertEqual(host._short_courseware_error("接口提示：登录态已失效"), "登录过期")
         self.assertEqual(host._short_courseware_error("404 not found"), "平台未提供地址")
         self.assertEqual(host._short_courseware_error("平台未返回资源地址"), "平台未提供地址")

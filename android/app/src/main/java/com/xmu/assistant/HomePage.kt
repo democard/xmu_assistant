@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +22,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,6 +74,9 @@ fun HomePage(
     onLogout: () -> Unit,
     onStartMonitor: () -> Unit,
     onStopMonitor: () -> Unit,
+    onAutoChanged: (Boolean) -> Unit = {},
+    onOneTapSignIn: () -> Unit = {},
+    oneTapBusy: Boolean = false,
     onOpenBackgroundSettings: () -> Unit,
     onNavigate: (String) -> Unit,
     currentRollcalls: List<RollcallEvent> = emptyList(),
@@ -87,6 +94,7 @@ fun HomePage(
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     val canLogin = username.isNotBlank() && password.isNotBlank() && !accountTransitionInProgress
+    val autoEnabled = rollcallSettings.autoAnswerNumber || rollcallSettings.autoAnswerRadar
 
     var nowValue by remember {
         mutableIntStateOf(LocalTime.now().let { it.hour * 100 + it.minute })
@@ -205,20 +213,6 @@ fun HomePage(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Surface(
-                        onClick = { onNavigate("策略") },
-                        color = Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-                    ) {
-                        Text(
-                            "监控设置",
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -267,14 +261,14 @@ fun HomePage(
         }
 
         if (!loggedIn) {
-            PreviewCard {
+            AppCard {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("登录校园账号", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    PreviewBadge("仅保存在本机")
+                    StatusBadge("仅保存在本机")
                 }
                 OutlinedTextField(
                     value = username,
@@ -317,8 +311,8 @@ fun HomePage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            PreviewCard(soft = true) {
-                PreviewListRow(
+            AppCard(soft = true) {
+                ActionRow(
                     R.drawable.ic_nav_check,
                     "账号数据留在手机",
                     "密码、Cookie 与通知配置不会上传到其他服务器。",
@@ -337,45 +331,88 @@ fun HomePage(
                 RefreshStateBanner(false, rollcallError, currentRollcalls.isNotEmpty())
             }
 
-            // 2. 当前签到提醒（独立于 Hero 之外，仅在有进行中签到时显示）
+            AppCard {
+                Row(
+                    Modifier.fillMaxWidth().toggleable(
+                        value = autoEnabled,
+                        role = Role.Switch,
+                        enabled = !accountTransitionInProgress,
+                        onValueChange = onAutoChanged,
+                    ).padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动签到快捷开关", fontWeight = FontWeight.Bold)
+                        Text(homeAutoAnswerSummary(rollcallSettings), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = autoEnabled, onCheckedChange = null, enabled = !accountTransitionInProgress)
+                }
+                Text(
+                    "与策略页同步，同时开关数字与雷达签到。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "需在老师发起签到前保持监控开启，才能及时捕获签到码并自动处理。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (autoEnabled && !monitorRunning) {
+                    Text("尚未生效，请先启动监控", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onNavigate("策略") }, modifier = Modifier.weight(1f)) { Text("签到策略") }
+                    OutlinedButton(onClick = { onNavigate("课程坐标") }, modifier = Modifier.weight(1f)) { Text("雷达坐标") }
+                }
+                Button(
+                    onClick = onOneTapSignIn,
+                    enabled = !oneTapBusy && !accountTransitionInProgress,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                ) { Text(if (oneTapBusy) "正在签到…" else "一键签到", fontWeight = FontWeight.Bold) }
+            }
+
+            // 2. 当前签到提醒（沿用 8df1069 的内联摘要行，独立于 Hero 之外）
             val current = currentRollcalls.firstOrNull()
             if (current != null) {
-                val extra = if (currentRollcalls.size > 1) " 等 ${currentRollcalls.size} 项" else ""
+                val count = if (currentRollcalls.size > 1) " · 共 ${currentRollcalls.size} 项" else ""
                 Surface(
-                    onClick = { onNavigate("畅课签到") },
                     color = themeSoftAmber(),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, themeOnAmber().copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                "进行中：${current.courseTitle} / ${current.type}$extra",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${current.teacher.takeIf { it.isNotBlank() }?.let { "发起人：$it · " }.orEmpty()}请前往畅课完成签到",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        PreviewBadge("去查看 ›", PreviewBadgeTone.AMBER)
+                        Text(
+                            "当前签到",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "${current.courseTitle} / ${current.type}$count",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(
+                            onClick = { onNavigate("签到情况") },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        ) { Text("查看签到详情") }
                     }
                 }
+            } else if (rollcallLoading) {
+                AppCard(soft = true) { StatusRow("当前签到", "正在读取…") }
+            } else if (rollcallUpdatedAtMillis > 0L && rollcallError.isBlank()) {
+                AppCard(soft = true) { StatusRow("当前签到", "暂无进行中的签到") }
             }
 
             // 3. 今日课程（最多展示 2 节当前/待上课程，结构饱满）
-            PreviewCard {
+            AppCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -383,9 +420,9 @@ fun HomePage(
                 ) {
                     Text("今日课程", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     when {
-                        scheduleEntries.isEmpty() -> PreviewBadge("未同步", PreviewBadgeTone.AMBER)
-                        todayGroups.isEmpty() -> PreviewBadge("今日无课", PreviewBadgeTone.BLUE)
-                        else -> PreviewBadge("共 ${todayGroups.size} 节", PreviewBadgeTone.BLUE)
+                        scheduleEntries.isEmpty() -> StatusBadge("未同步", BadgeTone.AMBER)
+                        todayGroups.isEmpty() -> StatusBadge("今日无课", BadgeTone.BLUE)
+                        else -> StatusBadge("共 ${todayGroups.size} 节", BadgeTone.BLUE)
                     }
                     Text(
                         "完整课表 ›",
@@ -447,7 +484,7 @@ fun HomePage(
                 }
             }
 
-            // 4. 近期考试（有层次的提醒卡）
+            // 4. 近期考试横幅（仅存在待考时显示）
             if (nearestExam != null) {
                 HomeExamCard(
                     exam = nearestExam,
@@ -456,19 +493,13 @@ fun HomePage(
                 )
             }
 
-            // 5. 常用功能 2×2 卡片网格（图标 + 标题 + 副标题）
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    HomeShortcutTile("课件", "课程资料下载", R.drawable.ic_nav_folder, Modifier.weight(1f)) { onNavigate("课程课件") }
-                    HomeShortcutTile("考试", "考场与倒计时", R.drawable.ic_nav_calendar, Modifier.weight(1f)) { onNavigate("考试安排") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    HomeShortcutTile("通知", "校内公告通知", R.drawable.ic_nav_bell, Modifier.weight(1f)) { onNavigate("通知") }
-                    HomeShortcutTile("教程", "监控与保活说明", R.drawable.ic_nav_help, Modifier.weight(1f)) { onNavigate("教程") }
-                }
+            // 5. 常用入口：课程课件 & 考试安排
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                HomeShortcutTile("课程课件", "课件资料与下载", R.drawable.ic_nav_folder, Modifier.weight(1f)) { onNavigate("课程课件") }
+                HomeShortcutTile("考试安排", "考场时间与倒计时", R.drawable.ic_nav_calendar, Modifier.weight(1f)) { onNavigate("考试安排") }
             }
 
-            // 6. 账号与后台状态
+            // 6. 账号与后台状态（其余工具入口集中在底部「更多」标签）
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f),
                 shape = RoundedCornerShape(14.dp),
@@ -567,9 +598,9 @@ private fun HomeTodayCourseRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            PreviewBadge(
+            StatusBadge(
                 text = if (inProgress) "上课中" else "${group.startSection}-${group.endSection}节",
-                tone = if (inProgress) PreviewBadgeTone.GREEN else PreviewBadgeTone.BLUE,
+                tone = if (inProgress) BadgeTone.GREEN else BadgeTone.BLUE,
             )
         }
     }
@@ -590,19 +621,19 @@ private fun HomeExamCard(
         daysUntil == 1L -> "明天"
         else -> "${daysUntil}天后"
     }
-    val countdownTone = if (daysUntil != null && daysUntil <= 3L) PreviewBadgeTone.RED else PreviewBadgeTone.AMBER
+    val countdownTone = if (daysUntil != null && daysUntil <= 3L) BadgeTone.RED else BadgeTone.AMBER
     val shortDate = exam.date.substringAfter('-')
     val startTime = exam.timeRange.substringBefore('-')
     val location = exam.room.ifBlank { exam.mode }
 
-    PreviewCard(onClick = onClick) {
+    AppCard(onClick = onClick) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("近期考试", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (countdownLabel.isNotBlank()) PreviewBadge(countdownLabel, countdownTone)
+            if (countdownLabel.isNotBlank()) StatusBadge(countdownLabel, countdownTone)
             Text(
                 "全部 ›",
                 style = MaterialTheme.typography.labelMedium,
@@ -654,7 +685,7 @@ private fun HomeShortcutTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            PreviewIconBox(icon, Modifier.size(34.dp))
+            IconBox(icon, Modifier.size(34.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     title,
@@ -683,3 +714,21 @@ internal fun maskHomeUsername(username: String): String {
         else -> trimmed
     }
 }
+internal fun autoAnswerTypeSummary(settings: RollcallSettings): String = when {
+    settings.autoAnswerNumber && settings.autoAnswerRadar -> "数字与雷达"
+    settings.autoAnswerNumber -> "仅数字"
+    settings.autoAnswerRadar -> "仅雷达"
+    else -> "仅提醒"
+}
+
+internal fun waitBeforeAnswerSummary(settings: RollcallSettings): String = when (settings.waitBeforeAnswerMode) {
+    WAIT_BEFORE_ANSWER_COUNT -> "达到 ${settings.waitBeforeAnswerCount} 人"
+    WAIT_BEFORE_ANSWER_PERCENT -> "达到 ${settings.waitBeforeAnswerPercent}%"
+    else -> "不等待人数条件"
+}
+
+internal fun homeAutoAnswerSummary(settings: RollcallSettings): String =
+    "${autoAnswerTypeSummary(settings)} · ${waitBeforeAnswerSummary(settings)}"
+
+internal fun toggleAllAutoAnswer(settings: RollcallSettings, enabled: Boolean): RollcallSettings =
+    settings.copy(autoAnswerNumber = enabled, autoAnswerRadar = enabled)

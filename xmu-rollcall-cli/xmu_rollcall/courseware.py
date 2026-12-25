@@ -580,6 +580,95 @@ def _write_url_shortcut(directory: Path, item: CoursewareItem) -> Path:
         return target
 
 
+# 直链兜底链（下载权限优化，2026-12 三端实测）：
+# 平台对 allow_download=False 的附件会拒绝 /api/uploads/reference/{id}/url，但同域
+# 还有两条不校验该开关的取链路径——预览变体
+# /api/uploads/reference/{type}/{id}/url?preview=true（type 为 document/file/video…），
+# 与 /api/uploads/{upload_id}/download-url-for-ai（浏览器扩展/油猴脚本共用的
+# “给 AI 的直链”）。依次尝试，任一成功即用；全部失败才判「平台拒绝下载」。
+SIGNED_URL_REFERENCE_TYPES = ("document", "file", "video", "audio", "image", "scorm")
+SIGNED_URL_LABEL = "签名下载地址读取"
+
+
+def _signed_reference_type(item: CoursewareItem) -> str:
+    media_type = str(item.media_type or "").strip().lower()
+    return media_type if media_type in SIGNED_URL_REFERENCE_TYPES else "document"
+
+
+def signed_url_endpoints(item: CoursewareItem) -> tuple[str, ...]:
+    """按命中概率排列的直链候选端点（去重且保持顺序）。"""
+    endpoints = []
+    if item.reference_id:
+        endpoints.append(f"/api/uploads/reference/{item.reference_id}/url")
+        endpoints.append(
+            f"/api/uploads/reference/{_signed_reference_type(item)}/{item.reference_id}/url?preview=true"
+        )
+    if item.upload_id:
+        endpoints.append(f"/api/uploads/{item.upload_id}/download-url-for-ai")
+    return tuple(dict.fromkeys(endpoints))
+
+
+def _signed_url_from_payload(payload) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    candidates = [payload]
+    nested = payload.get("data")
+    if isinstance(nested, dict):
+        candidates.append(nested)
+    for container in candidates:
+        for key in ("url", "download_url", "signed_url"):
+            value = container.get(key)
+            if isinstance(value, str):
+                text = value.strip()
+                if text.startswith("/"):
+                    return f"{base_url}{text}"
+                if text.startswith(("https://", "http://")):
+                    return text
+    return ""
+
+
+def _is_refusal_exception(exc: Exception) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if status in (403, 404):
+        return True
+    message = str(exc)
+    return "无权访问" in message or "403" in message or "404" in message
+
+
+def resolve_signed_download_url(session, item: CoursewareItem) -> str:
+    """取签名直链：多端点兜底，把「老师关了下载权限」的附件也拿下来。"""
+    endpoints = signed_url_endpoints(item)
+    if not endpoints:
+        raise RuntimeError("课件缺少 reference_id/upload_id，无法获取签名下载地址")
+    failures = []
+    saw_refusal = False
+    for endpoint in endpoints:
+        try:
+            payload = _get_json(session, endpoint, SIGNED_URL_LABEL)
+        except SessionExpiredError:
+            # 会话过期是终态：换端点也只会空跑登录域，直接上抛引导重新登录
+            raise
+        except Exception as exc:  # 403/404/网络异常：换下一个候选端点
+            if _is_refusal_exception(exc):
+                saw_refusal = True
+            failures.append(f"{endpoint} -> {exc}")
+            continue
+        signed_url = _signed_url_from_payload(payload)
+        if signed_url:
+            return signed_url
+        saw_refusal = True
+        failures.append(f"{endpoint} -> 平台未返回有效的签名下载地址")
+    summary = "；".join(failures)
+    if not saw_refusal:
+        raise RuntimeError(f"签名下载地址读取失败（网络异常：{summary}）")
+    raise PermissionError(
+        f"平台拒绝下载该课件（已尝试 {len(endpoints)} 条直链：{summary}）"
+    )
+
+
 def download_courseware(
     session, item: CoursewareItem, destination: str | Path, *,
     progress_callback: Callable[[int, int | None], None] | None = None,
@@ -600,22 +689,49 @@ def download_courseware(
         if item.entry_url:
             return _write_url_shortcut(directory, item)
         raise PermissionError(item.download_status)
-    if not item.reference_id:
-        if item.entry_url:
-            return _write_url_shortcut(directory, item)
-        raise RuntimeError("课件缺少 reference_id，无法获取签名下载地址")
-
-    signed_payload = _get_json(
-        session,
-        f"/api/uploads/reference/{item.reference_id}/url",
-        "签名下载地址读取",
+    # 直链兜底链：reference 端点被版权保护拒绝时，依次退到预览变体与 for-ai 直链；
+    # 若前序候选返回的地址在真正下载阶段 403 且尚未写入任何断点字节，也继续尝试后续候选。
+    endpoints = signed_url_endpoints(item)
+    if not endpoints:
+        raise RuntimeError("课件缺少 reference_id/upload_id，无法获取签名下载地址")
+    failures = []
+    saw_refusal = False
+    for index, endpoint in enumerate(endpoints):
+        try:
+            payload = _get_json(session, endpoint, SIGNED_URL_LABEL)
+        except SessionExpiredError:
+            raise
+        except Exception as exc:
+            if _is_refusal_exception(exc):
+                saw_refusal = True
+            failures.append(f"{endpoint} -> {exc}")
+            continue
+        signed_url = _signed_url_from_payload(payload)
+        if not signed_url:
+            saw_refusal = True
+            failures.append(f"{endpoint} -> 平台未返回有效的签名下载地址")
+            continue
+        try:
+            return _download_url(
+                session,
+                signed_url,
+                directory,
+                item.filename or item.activity_title,
+                progress_callback=progress_callback,
+                should_cancel=should_cancel,
+                resource_key=_courseware_resource_key(item),
+            )
+        except PermissionError as exc:
+            if index >= len(endpoints) - 1:
+                raise
+            saw_refusal = True
+            failures.append(f"{endpoint} -> {exc}")
+    summary = "；".join(failures)
+    if not saw_refusal:
+        raise RuntimeError(f"签名下载地址读取失败（网络异常：{summary}）")
+    raise PermissionError(
+        f"平台拒绝下载该课件（已尝试 {len(endpoints)} 条直链：{summary}）"
     )
-    signed_url = signed_payload.get("url") if isinstance(signed_payload, dict) else ""
-    if not isinstance(signed_url, str) or not signed_url.startswith(("https://", "http://")):
-        raise RuntimeError("平台未返回有效的签名下载地址")
-    return _download_url(session, signed_url, directory, item.filename or item.activity_title,
-                         progress_callback=progress_callback, should_cancel=should_cancel,
-                         resource_key=_courseware_resource_key(item))
 
 
 def _download_url(session, url: str, directory: Path, filename: str, *,

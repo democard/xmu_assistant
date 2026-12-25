@@ -72,13 +72,6 @@ fun notificationSettingsMissing(settings: NotificationSettings): Boolean {
     return pushMissing || qqMissing
 }
 
-/** 通知通道状态文案。 */
-fun notificationChannelStatus(enabled: Boolean, missing: Boolean): String = when {
-    !enabled -> "未开启"
-    missing -> "缺少配置"
-    else -> "可用"
-}
-
 /** 监控状态文案（首页状态区）。 */
 fun monitorStatusText(running: Boolean, failures: Int): String = when {
     !running -> "未启动"
@@ -293,21 +286,6 @@ fun BrandHeader(
 }
 
 @Composable
-fun LargeLogo(modifier: Modifier = Modifier, contentDescription: String? = null) {
-    Box(
-        modifier = modifier.aspectRatio(1f),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.xmu_assistant_logo_large),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-}
-
-@Composable
 fun AppLogo(modifier: Modifier = Modifier, contentDescription: String? = null) {
     Box(
         modifier = modifier.aspectRatio(1f),
@@ -319,31 +297,6 @@ fun AppLogo(modifier: Modifier = Modifier, contentDescription: String? = null) {
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )
-    }
-}
-
-@Composable
-fun StatusStack(
-    account: String,
-    monitor: String,
-    monitorLastCheck: String,
-    monitorFailureCount: Int,
-    monitorLastError: String,
-    auto: String,
-    recent: String,
-) {
-    SectionCard("守护状态") {
-        StatusRow("账号", account)
-        StatusRow("监控", monitor)
-        StatusRow("最近检查", monitorLastCheck)
-        if (monitorFailureCount > 0) {
-            StatusRow("连续失败", "${monitorFailureCount} 次")
-        }
-        if (monitorLastError.isNotBlank()) {
-            StatusRow("失败原因", monitorLastError)
-        }
-        StatusRow("自动签到", auto)
-        StatusRow("最近签到", recent)
     }
 }
 
@@ -381,56 +334,6 @@ fun RefreshStateBanner(loading: Boolean, errorMessage: String, hasData: Boolean)
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             )
-        }
-    }
-}
-
-@Composable
-fun ToggleRow(label: String, checked: Boolean, onChanged: (Boolean) -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Switch(checked = checked, onCheckedChange = onChanged)
-        Spacer(Modifier.width(10.dp))
-        Text(label, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-fun SectionCard(title: String, showTitle: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
-    val surface = MaterialTheme.colorScheme.surface
-    val line = MaterialTheme.colorScheme.outlineVariant
-    Card(
-        colors = CardDefaults.cardColors(containerColor = surface),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, line),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (showTitle) Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            content()
-        }
-    }
-}
-
-@Composable
-fun InfoCard(
-    modifier: Modifier = Modifier,
-    container: Color = MaterialTheme.colorScheme.surfaceVariant,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = container),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            content()
         }
     }
 }
@@ -610,7 +513,7 @@ fun TermHeader(term: String, count: Int) {
 
 @Composable
 fun ScoreRecordCard(record: XmuScoreRecord) {
-    PreviewCard {
+    AppCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             Surface(color = if ((record.score ?: 0.0) >= 90.0) themeSoftGreen() else themePrimarySoft(), shape = RoundedCornerShape(11.dp)) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -662,33 +565,6 @@ fun isTwoLevelScore(record: XmuScoreRecord): Boolean =
         record.resultText == "两级制"
 
 @Composable
-fun OptionRow(label: String, options: List<String>, selected: String, onSelected: (String) -> Unit) {
-    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        options.forEach { option ->
-            if (selected == option) {
-                Button(
-                    onClick = { onSelected(option) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                ) { Text(option) }
-            } else {
-                OutlinedButton(
-                    onClick = { onSelected(option) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                ) { Text(option) }
-            }
-        }
-    }
-}
-
-@Composable
 fun CoursewareItemCard(
     item: CoursewareUiItem,
     checked: Boolean,
@@ -700,7 +576,7 @@ fun CoursewareItemCard(
     val canOpenFile = item.downloadStatus == COURSEWARE_STATUS_SUCCESS &&
         (item.savedPath.isNotBlank() || item.savedUri.isNotBlank())
     val canOpenEntry = item.downloadStatus == COURSEWARE_STATUS_ENTRY_SAVED
-    InfoCard(container = if (failed) themeFailedCard() else MaterialTheme.colorScheme.surface) {
+    AppCard(containerColor = if (failed) themeFailedCard() else MaterialTheme.colorScheme.surface) {
         // 整行可点（toggleable）：只有 Checkbox 可点命中率太低，触控/无障碍都不达标。
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -753,18 +629,6 @@ fun CoursewareItemCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-fun TutorialSection(
-    title: String,
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    InfoCard(modifier = modifier) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        content()
     }
 }
 

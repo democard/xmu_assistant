@@ -27,6 +27,7 @@ internal class RollcallHistoryClient internal constructor(
     private val cookieHeader: String,
     private val queryTransport: QueryHttpTransport,
     private val executorFactory: (Int) -> ExecutorService,
+    private val numberCodeCache: RollcallNumberCodeLookup? = null,
 ) {
     private val baseUrl = "https://lnt.xmu.edu.cn"
 
@@ -121,6 +122,11 @@ internal class RollcallHistoryClient internal constructor(
                     timeDisplay = record.timeDisplay,
                     sortKeyMillis = record.sortKeyMillis,
                     ownStatus = "",
+                    numberCode = if (record.type == "数字签到") {
+                        numberCodeCache?.get(record.rollcallId, record.courseId).orEmpty()
+                    } else {
+                        ""
+                    },
                 )
             }
     }
@@ -146,7 +152,7 @@ internal class RollcallHistoryClient internal constructor(
                 reused[index] = DetailVerdict(
                     ownStatus = cached.ownStatus,
                     progress = cached.progress,
-                    numberCode = "",
+                    numberCode = cached.numberCode,
                 )
             } else {
                 toVerify += index to item
@@ -162,10 +168,16 @@ internal class RollcallHistoryClient internal constructor(
         }
         return items.mapIndexed { index, item ->
             val verdict = reused[index] ?: fetched[index]!!
+            val resolvedCode = if (item.type == "数字签到") {
+                verdict.numberCode
+                    .ifBlank { numberCodeCache?.get(item.rollcallId, item.courseId).orEmpty() }
+            } else {
+                ""
+            }
             item.copy(
                 ownStatus = verdict.ownStatus,
                 progress = verdict.progress,
-                numberCode = verdict.numberCode,
+                numberCode = resolvedCode,
             )
         }
     }
@@ -244,10 +256,19 @@ internal class RollcallHistoryClient internal constructor(
             is JSONArray -> parseStudentRollcallProgress(detail).takeIf { it.observed > 0 }
             else -> null
         }
+        val numberCode = if (item.type == "数字签到") {
+            val detailCode = findNumberCode(detail).orEmpty()
+            if (detailCode.isNotBlank()) {
+                numberCodeCache?.remember(item.rollcallId, item.courseId, detailCode)
+            }
+            detailCode.ifBlank { numberCodeCache?.get(item.rollcallId, item.courseId).orEmpty() }
+        } else {
+            ""
+        }
         return DetailVerdict(
             ownStatus = ownStatus,
             progress = progress,
-            numberCode = "",
+            numberCode = numberCode,
         )
     }
 
@@ -524,6 +545,9 @@ fun saveRollcallHistoryCache(
                             .put("unknown", progress.unknown)
                             .put("reliablePercentage", progress.reliablePercentage),
                     )
+                }
+                if (item.type == "数字签到" && item.numberCode.isNotBlank()) {
+                    obj.put("numberCode", item.numberCode)
                 }
                 obj
             }))

@@ -12,6 +12,7 @@ import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import java.io.File
+import java.net.URLDecoder
 import java.util.Locale
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -274,4 +275,21 @@ internal fun shareDownloadedCourseware(
     }.onFailure {
         showMessage("无法拉起系统分享")
     }
+}
+
+private val rfc5987FileNameRegex = Regex("""filename\*\s*=\s*[^';]*'[^']*'([^;]+)""", RegexOption.IGNORE_CASE)
+private val plainFileNameRegex = Regex("""filename\s*=\s*(?:"([^"]*)"|([^;]+))""", RegexOption.IGNORE_CASE)
+
+/** Percent-decode only (`+` stays literal in filenames); returns input unchanged on bad encoding. */
+internal fun percentDecode(value: String): String =
+    if ('%' !in value) value else runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
+
+/** Parse Content-Disposition filename, preferring RFC 5987 `filename*=`. */
+internal fun parseContentDispositionFileName(header: String?): String? {
+    if (header.isNullOrBlank()) return null
+    rfc5987FileNameRegex.find(header)?.let { return percentDecode(it.groupValues[1].trim()) }
+    plainFileNameRegex.find(header)?.let { match ->
+        return (match.groupValues[1].ifEmpty { match.groupValues[2] }).trim().ifEmpty { null }
+    }
+    return null
 }
